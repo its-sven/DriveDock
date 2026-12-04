@@ -5,6 +5,23 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **Search in network drives** (magnifying glass in the menu, ⌘F): finds files in the connected
+  shares through the file server's own index and opens them by path. On current macOS (seen on 27.2), Finder
+  only searches SMB shares through the server, and its hits from Windows servers can't be
+  opened ("The alias … can't be opened because the original item can't be found"); DriveDock's
+  search doesn't have that problem. Several words must all appear in the name; optionally the
+  indexed content is searched as well. Results can be opened, shown in Finder, dragged
+  elsewhere and copied as Mac or Windows path (`\\server\share\…`).
+- A hint when a server offers no search (on Windows: the *Windows Search Service* feature is
+  missing or the shared folders aren't in its index).
+
+### Changed
+- Several failed shares with the same error are summarized: "A, B, C +5: Server not responding
+  (timeout)" instead of one entry per share.
+- The reachability check gives a network that is still coming up (Wi-Fi, VPN) its full 3 seconds
+  instead of failing right away, and checks all addresses of a server at the same time.
+
 ### Fixed
 - A server that stops answering no longer flips between *Connected* and *Server not reachable*
   every few seconds. While macOS still lists its shares, they don't work either, so DriveDock now
@@ -20,12 +37,6 @@ versions follow [Semantic Versioning](https://semver.org/).
 - The partial status no longer ends in an empty "– " when a share went away during a connect.
 - A mount tool that couldn't be started now says why, instead of a cryptic
   `(file "…/with-password.exp" line 3)`.
-
-### Changed
-- Several failed shares with the same error are summarized: "A, B, C +5: Server not responding
-  (timeout)" instead of one entry per share.
-- The reachability check gives a network that is still coming up (Wi-Fi, VPN) its full 3 seconds
-  instead of failing right away, and checks all addresses of a server at the same time.
 
 ## [0.6.0] – 2026-11-22
 

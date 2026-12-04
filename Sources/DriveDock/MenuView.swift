@@ -3,6 +3,8 @@ import SwiftUI
 
 struct MenuView: View {
     @EnvironmentObject private var manager: ConnectionManager
+    /// Closes the popover and opens the search window; nil hides the button (demo mode).
+    var openSearch: (() -> Void)?
     /// Closes the popover and opens the server window.
     let openServers: () -> Void
 
@@ -46,6 +48,18 @@ struct MenuView: View {
                 Text(summary).font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
+            if let openSearch {
+                Button {
+                    openSearch()
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .keyboardShortcut("f")
+                .help("Search network drives (⌘F)")
+                .disabled(manager.mountedShareCount == 0)
+            }
             Button {
                 manager.connectAll()
             } label: {

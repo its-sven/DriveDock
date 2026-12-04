@@ -1,0 +1,401 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// State of the search window: debounced queries, one at a time, newest wins.
+@MainActor
+final class SearchModel: ObservableObject {
+    enum Phase: Equatable {
+        case idle
+        case searching
+        case done(count: Int, limited: Bool)
+        /// The server didn't answer in time; the share may be gone or its search hanging.
+        case timedOut
+    }
+
+    @Published var text = "" { didSet { if text != oldValue { schedule() } } }
+    /// nil = all mounted shares.
+    @Published var scopeID: String? { didSet { if scopeID != oldValue { schedule(delay: .zero); checkServerSearch() } } }
+    @Published var includeContent = false { didSet { if includeContent != oldValue { schedule(delay: .zero) } } }
+    @Published private(set) var hits: [NetworkSearch.Hit] = []
+    @Published private(set) var phase: Phase = .idle
+    /// Shares whose server offers no search (see NetworkSearch.ServerSearch).
+    @Published private(set) var withoutServerSearch: [SearchScope] = []
+
+    /// Snapshot of the connected shares; refreshed when a search starts, not on every render.
+    @Published private(set) var scopes: [SearchScope] = []
+
+    private let manager: ConnectionManager
+    private var pending: Task<Void, Never>?
+    private var generation = 0
+    /// Name searches answer within seconds; a content search over a large share took 30 s in
+    /// tests (Windows Search, 160 000 files), so it gets more time.
+    private static func timeout(content: Bool) -> Duration { content ? .seconds(90) : .seconds(30) }
+
+    init(manager: ConnectionManager) {
+        self.manager = manager
+        scopes = manager.searchScopes
+    }
+
+    func refreshScopes() {
+        let current = manager.searchScopes
+        if current != scopes { scopes = current }
+        if let scopeID, !current.contains(where: { $0.id == scopeID }) { self.scopeID = nil }
+    }
+
+    var activeScopes: [SearchScope] {
+        let all = scopes
+        guard let scopeID else { return all }
+        return all.filter { $0.id == scopeID }
+    }
+
+    /// The share a hit belongs to (longest matching mount point).
+    func scope(of hit: NetworkSearch.Hit) -> SearchScope? {
+        scopes.filter { hit.url.path.hasPrefix($0.mountPoint.path + "/") }
+            .max { $0.mountPoint.path.count < $1.mountPoint.path.count }
+    }
+
+    func schedule(delay: Duration = .milliseconds(350)) {
+        pending?.cancel()
+        generation += 1
+        refreshScopes()
+        let attempt = generation
+        let text = text.trimmingCharacters(in: .whitespaces)
+        // One letter matches half the server; wait for a second one.
+        guard text.count >= 2 else {
+            hits = []
+            phase = .idle
+            return
+        }
+        let scopes = activeScopes.map(\.mountPoint)
+        let content = includeContent
+        pending = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            phase = .searching
+            let started = ContinuousClock.now
+            // The blocking query can't be cancelled; a newer search simply ignores its result.
+            let timeout = Self.timeout(content: content)
+            let found = await Self.withTimeout(timeout) {
+                NetworkSearch.search(text, in: scopes, content: content)
+            }
+            guard attempt == generation else { return }
+            guard let found else {
+                phase = .timedOut
+                ActivityLog.write("Search: no answer after \(timeout) for “\(text)”")
+                return
+            }
+            hits = found.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            phase = .done(count: found.count, limited: found.count >= NetworkSearch.maxResults)
+            let ms = Int((ContinuousClock.now - started) / .milliseconds(1))
+            ActivityLog.write("Search: \(found.count) hits for “\(text)” in \(scopes.count) share(s), \(ms) ms")
+        }
+    }
+
+    /// Runs blocking work and gives up waiting after `timeout`. A query against a server that
+    /// stopped answering can't be cancelled; it finishes in the background and is ignored.
+    private static func withTimeout<T: Sendable>(_ timeout: Duration, _ work: @escaping @Sendable () -> T) async -> T? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
+            let resumed = LockedValue(false)
+            @Sendable func finish(_ value: T?) {
+                var first = false
+                resumed.modify { done in
+                    if !done { done = true; first = true }
+                }
+                if first { continuation.resume(returning: value) }
+            }
+            Task.detached { finish(await Blocking.run(work)) }
+            Task.detached { try? await Task.sleep(for: timeout); finish(nil) }
+        }
+    }
+
+    /// Looks up which of the selected shares have no server search, to explain empty results.
+    func checkServerSearch() {
+        let scopes = activeScopes
+        Task { [weak self] in
+            let missing = await Blocking.run {
+                scopes.filter { NetworkSearch.serverSearch(at: $0.mountPoint) == .unavailable }
+            }
+            self?.withoutServerSearch = missing
+        }
+    }
+
+    // MARK: - Actions
+
+    func open(_ hit: NetworkSearch.Hit) {
+        let url = hit.url
+        // Off the main thread: opening touches the share, which can hang if the server is gone.
+        Task { await Blocking.run { _ = NSWorkspace.shared.open(url) } }
+    }
+
+    func reveal(_ hits: [NetworkSearch.Hit]) {
+        let urls = hits.map(\.url)
+        Task { await Blocking.run { NSWorkspace.shared.activateFileViewerSelecting(urls) } }
+    }
+
+    func copyPaths(_ hits: [NetworkSearch.Hit]) {
+        copy(hits.map(\.url.path).joined(separator: "\n"))
+    }
+
+    func copyWindowsPaths(_ hits: [NetworkSearch.Hit]) {
+        copy(hits.compactMap { hit in scope(of: hit)?.windowsPath(of: hit) }.joined(separator: "\n"))
+    }
+
+    private func copy(_ text: String) {
+        guard !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
+struct SearchView: View {
+    @StateObject private var model: SearchModel
+    @State private var selection = Set<NetworkSearch.Hit.ID>()
+    @State private var sortOrder = [KeyPathComparator(\NetworkSearch.Hit.name, comparator: .localizedStandard)]
+    @FocusState private var fieldFocused: Bool
+
+    init(manager: ConnectionManager) {
+        _model = StateObject(wrappedValue: SearchModel(manager: manager))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            searchBar
+                .padding(12)
+            if !model.withoutServerSearch.isEmpty {
+                serverSearchHint
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+            }
+            Divider()
+            results
+            Divider()
+            statusBar
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+        }
+        .frame(minWidth: 640, minHeight: 360)
+        .onAppear {
+            fieldFocused = true
+            model.refreshScopes()
+            model.checkServerSearch()
+        }
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search network drives", text: $model.text)
+                    .textFieldStyle(.plain)
+                    .focused($fieldFocused)
+                    .onSubmit { if let first = sortedHits.first { model.open(first) } }
+                if !model.text.isEmpty {
+                    Button {
+                        model.text = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Clear")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(.fill.quaternary, in: .capsule)
+
+            Picker("Search in", selection: $model.scopeID) {
+                Text("All connected shares").tag(String?.none)
+                if !model.scopes.isEmpty { Divider() }
+                ForEach(model.scopes) { scope in
+                    Text(verbatim: scope.title).tag(Optional(scope.id))
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+
+            Toggle("Contents", isOn: $model.includeContent)
+                .toggleStyle(.button)
+                .help("Also find words inside documents, if the server indexes their content.")
+        }
+    }
+
+    private var serverSearchHint: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(tr("No search on the server for: %@", model.withoutServerSearch.map(\.title).joined(separator: ", ")))
+                    .font(.callout.weight(.semibold))
+                Text("macOS only searches network drives through the server. On Windows servers, install the “Windows Search Service” feature and add the shared folders to its index, then reconnect.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.orange.opacity(0.1), in: .rect(cornerRadius: 10))
+    }
+
+    private var sortedHits: [NetworkSearch.Hit] {
+        model.hits.sorted(using: sortOrder)
+    }
+
+    private func selected(_ ids: Set<NetworkSearch.Hit.ID>) -> [NetworkSearch.Hit] {
+        model.hits.filter { ids.contains($0.id) }
+    }
+
+    @ViewBuilder
+    private var results: some View {
+        if model.scopes.isEmpty {
+            ContentUnavailableView("No shares connected", systemImage: "externaldrive.badge.xmark",
+                                   description: Text("Connect a server first – DriveDock searches its connected shares."))
+        } else if model.hits.isEmpty {
+            switch model.phase {
+            case .done:
+                ContentUnavailableView.search(text: model.text)
+            case .timedOut:
+                ContentUnavailableView("The server didn't answer", systemImage: "clock.badge.exclamationmark",
+                                       description: Text("Check the connection and try again."))
+            case .idle, .searching:
+                ContentUnavailableView("Search network drives", systemImage: "magnifyingglass",
+                                       description: Text("Type at least two letters. Several words must all appear in the name."))
+            }
+        } else {
+            Table(sortedHits, selection: $selection, sortOrder: $sortOrder) {
+                TableColumn("Name", value: \.name, comparator: .localizedStandard) { hit in
+                    HStack(spacing: 6) {
+                        Image(nsImage: Self.icon(for: hit))
+                            .resizable()
+                            .frame(width: 16, height: 16)
+                        Text(verbatim: hit.name).lineLimit(1)
+                    }
+                    .onDrag { NSItemProvider(object: hit.url as NSURL) }
+                }
+                .width(min: 180, ideal: 280)
+                TableColumn("Location") { hit in
+                    Text(verbatim: model.scope(of: hit)?.location(of: hit) ?? hit.folder.path)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(.secondary)
+                        .help(hit.folder.path)
+                }
+                .width(min: 160, ideal: 300)
+                TableColumn("Modified", value: \.sortDate) { hit in
+                    Text(hit.modified.map { $0.formatted(date: .numeric, time: .shortened) } ?? "–")
+                        .foregroundStyle(.secondary)
+                }
+                .width(min: 110, ideal: 130)
+                TableColumn("Size", value: \.sortSize) { hit in
+                    Text(hit.isFolder ? "–" : (hit.size.map { $0.formatted(.byteCount(style: .file)) } ?? "–"))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                .width(min: 60, ideal: 80)
+            }
+            .contextMenu(forSelectionType: NetworkSearch.Hit.ID.self) { ids in
+                let hits = selected(ids)
+                if !hits.isEmpty {
+                    Button("Open") { hits.forEach(model.open) }
+                    Button("Show in Finder") { model.reveal(hits) }
+                    Divider()
+                    Button("Copy Path") { model.copyPaths(hits) }
+                    Button("Copy Windows Path") { model.copyWindowsPaths(hits) }
+                }
+            } primaryAction: { ids in
+                selected(ids).forEach(model.open)
+            }
+        }
+    }
+
+    private var statusBar: some View {
+        HStack(spacing: 6) {
+            switch model.phase {
+            case .searching:
+                ProgressView().controlSize(.small)
+                Text("Searching …")
+            case .done(let count, let limited):
+                Text(count == 1 ? tr("1 hit") : tr("%lld hits", count))
+                if limited {
+                    Text(tr("– showing the first %lld, refine the search", NetworkSearch.maxResults))
+                }
+            case .timedOut:
+                Text("No answer from the server")
+            case .idle:
+                Text(model.scopes.count == 1 ? tr("1 share connected") : tr("%lld shares connected", model.scopes.count))
+            }
+            Spacer()
+            if !selection.isEmpty {
+                Text("↩ Open · ⌘↩ Show in Finder")
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .background {
+            // ⌘↩ reveals the selection, like in Finder's search.
+            Button {
+                model.reveal(selected(selection))
+            } label: {
+                EmptyView()
+            }
+            .keyboardShortcut(.return, modifiers: .command)
+            .opacity(0)
+            .accessibilityHidden(true)
+        }
+    }
+
+    /// File-type icon from the hit's content type: no access to the file on the server.
+    private static func icon(for hit: NetworkSearch.Hit) -> NSImage {
+        NSWorkspace.shared.icon(for: hit.type ?? (hit.isFolder ? .folder : .data))
+    }
+}
+
+private extension NetworkSearch.Hit {
+    var sortDate: Date { modified ?? .distantPast }
+    var sortSize: Int { size ?? -1 }
+}
+
+/// The search window. Built on demand and released completely when closed, like the server window.
+@MainActor
+final class SearchWindowController: NSObject, NSWindowDelegate {
+    private let manager: ConnectionManager
+    private var window: NSWindow?
+
+    init(manager: ConnectionManager) {
+        self.manager = manager
+    }
+
+    func show() {
+        if let window {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            return
+        }
+        let host = NSHostingController(rootView: SearchView(manager: manager).environmentObject(manager))
+        host.sizingOptions = .minSize
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 860, height: 520),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered, defer: false)
+        window.contentViewController = host
+        window.title = tr("Search Network Drives")
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.setContentSize(NSSize(width: 860, height: 520))
+        window.center()
+        window.setFrameAutosaveName("DriveDockSearch")
+        self.window = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        let closing = window
+        closing?.makeFirstResponder(nil)
+        window = nil
+        DispatchQueue.main.async {
+            closing?.contentViewController = nil
+            closing?.delegate = nil
+        }
+    }
+}

@@ -315,3 +315,45 @@ struct ConnectionHandlingTests {
         #expect(await Reachability.firstReachable(hosts: ["nothing-here.invalid", "127.0.0.1"], port: port) == "127.0.0.1")
     }
 }
+
+// MARK: - Network search
+
+@Suite("Network search")
+struct NetworkSearchTests {
+    @Test func everyWordMustBeInTheName() {
+        #expect(NetworkSearch.query(for: "klima  social") ==
+            #"kMDItemFSName == "*klima*"cd && kMDItemFSName == "*social*"cd"#)
+        #expect(NetworkSearch.query(for: "   ") == nil)
+    }
+
+    @Test func contentSearchMatchesNameOrText() {
+        #expect(NetworkSearch.query(for: "bericht", content: true) ==
+            #"(kMDItemFSName == "*bericht*"cd || kMDItemTextContent == "bericht*"cdw)"#)
+    }
+
+    @Test func wildcardsAndQuotesAreEscaped() {
+        #expect(NetworkSearch.escape(#"a*b?"c\d"#) == #"a\*b\?\"c\\d"#)
+    }
+
+    @Test func dataVolumePathsBecomeVisiblePaths() {
+        #expect(NetworkSearch.visiblePath("/System/Volumes/Data/Users/sven/Network Drives/x.png") == "/Users/sven/Network Drives/x.png")
+        #expect(NetworkSearch.visiblePath("/Volumes/Marketing/x.png") == "/Volumes/Marketing/x.png")
+    }
+
+    @Test func serverSearchStatusFromMdutil() {
+        #expect(NetworkSearch.parseServerSearch("/Users/a/M:\n\tServer search enabled.") == .available)
+        #expect(NetworkSearch.parseServerSearch("/Users/a/M:\n\tIndexing and searching disabled.") == .unavailable)
+        #expect(NetworkSearch.parseServerSearch("Error: unable to perform operation. (-403)") == .unknown)
+    }
+
+    @Test func locationAndWindowsPath() {
+        var c = Connection(name: "Fileserver", host: "srvfs1.example.lu", shares: ["Marketing"], username: "sven")
+        c.domain = "SDK"
+        let scope = SearchScope(connection: c, share: "Marketing", mountPoint: URL(fileURLWithPath: "/Users/sven/Network Drives/Fileserver/Marketing"))
+        let hit = NetworkSearch.Hit(
+            url: URL(fileURLWithPath: "/Users/sven/Network Drives/Fileserver/Marketing/03 Logos/2024/logo.png"),
+            name: "logo.png", modified: nil, size: nil, contentType: "public.png")
+        #expect(scope.location(of: hit) == "Fileserver › Marketing › 03 Logos/2024")
+        #expect(scope.windowsPath(of: hit) == #"\\srvfs1.example.lu\Marketing\03 Logos\2024\logo.png"#)
+    }
+}

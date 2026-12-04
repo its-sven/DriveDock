@@ -34,7 +34,7 @@ PATTERNS = [
     re.compile(r'\btr\(\s*' + STRING),
     # SwiftUI initializers whose first argument is a LocalizedStringKey literal.
     re.compile(r'\b(?:Text|Button|Toggle|Label|TextField|SecureField|Section|Picker|'
-               r'LabeledContent|Menu|Link|ContentUnavailableView)\(\s*' + STRING),
+               r'LabeledContent|Menu|Link|ContentUnavailableView|TableColumn)\(\s*' + STRING),
     re.compile(r'\.(?:help|navigationTitle)\(\s*' + STRING),
 ]
 PLACEHOLDER = re.compile(r'%(?:\d+\$)?(@|lld|ld|d)')

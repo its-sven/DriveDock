@@ -45,15 +45,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var manager: ConnectionManager?
     private var menuBar: MenuBarController?
     private var serverWindow: ServerWindowController?
+    private var searchWindow: SearchWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.make()
         LoginItem.enableOnFirstLaunch()
         let manager = ConnectionManager()
         let serverWindow = ServerWindowController(manager: manager)
+        let searchWindow = SearchWindowController(manager: manager)
         self.manager = manager
         self.serverWindow = serverWindow
-        menuBar = MenuBarController(manager: manager) { serverWindow.show() }
+        self.searchWindow = searchWindow
+        menuBar = MenuBarController(manager: manager, openSearch: { searchWindow.show() }) { serverWindow.show() }
     }
 
     /// Opening DriveDock again (Finder, Spotlight, Dock) while it runs shows the server window.
@@ -70,12 +73,14 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     private let popover = NSPopover()
     private let manager: ConnectionManager
     private let openServers: () -> Void
+    private let openSearch: (() -> Void)?
     private var changes: AnyCancellable?
     private var symbol = ""
 
-    init(manager: ConnectionManager, openServers: @escaping () -> Void) {
+    init(manager: ConnectionManager, openSearch: (() -> Void)? = nil, openServers: @escaping () -> Void) {
         self.manager = manager
         self.openServers = openServers
+        self.openSearch = openSearch
         super.init()
         popover.behavior = .transient
         popover.delegate = self
@@ -116,7 +121,13 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     }
 
     func showPopover(relativeTo anchor: NSView) {
-        let content = MenuView { [weak self] in
+        let search: (() -> Void)? = openSearch.map { open in
+            { [weak self] in
+                self?.popover.performClose(nil)
+                open()
+            }
+        }
+        let content = MenuView(openSearch: search) { [weak self] in
             self?.popover.performClose(nil)
             self?.openServers()
         }

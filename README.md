@@ -32,6 +32,7 @@ DriveDock fixes that. You set up a server once, and its shares stay in Finder, u
 - **Knows the difference between "wrong password" and "no access".** Shares the user isn't allowed to open are marked *no access* and not retried in a loop. A wrong password stops automatic retries right away, so Active Directory accounts don't get locked.
 - **Works on domain-joined Macs.** If the Mac is logged in to Active Directory, macOS likes to use *that* Kerberos ticket instead of the credentials you entered. DriveDock makes sure the account you configured is the one that logs in, or deliberately uses the Mac's domain login if you prefer.
 - **LAN and VPN.** Give a server several addresses; the first one that answers is used.
+- **Search that works.** Finds files in the connected shares through the server's index and opens them – where Finder's own search shows hits from Windows servers it can't open. Needs a search service on the server (on Windows: the *Windows Search Service* feature with the shared folders in its index).
 - **Passwords stay in the Keychain** and are never passed on a command line.
 - **Native and light.** SwiftUI, Liquid Glass design, a universal binary for Apple Silicon and Intel. Around 15 MB of memory, no background services besides the app itself.
 
