@@ -37,7 +37,7 @@ enum ShareBrowser {
                 .components(separatedBy: .newlines)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .last { !$0.isEmpty } ?? tr("smbutil error %lld", Int(result.status))
-            throw BrowseError(message: message.replacingOccurrences(of: "smbutil: ", with: ""))
+            throw BrowseError(message: message.hasPrefix("smbutil: ") ? String(message.dropFirst("smbutil: ".count)) : message)
         }
         let shares = parse(result.output)
         // A server that answers without any listable share is far more likely a listing we

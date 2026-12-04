@@ -41,6 +41,7 @@
 "Connecting …" = "Verbinde …";
 "Connection" = "Verbindung";
 "Connection refused" = "Verbindung abgelehnt";
+"Busy right now – trying again shortly" = "Gerade belegt – neuer Versuch gleich";
 "Could not load the shares: %@" = "Freigaben konnten nicht geladen werden: %@";
 "Default (%lld)" = "Standard (%lld)";
 "Disconnect" = "Trennen";

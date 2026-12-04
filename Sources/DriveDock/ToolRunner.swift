@@ -10,6 +10,8 @@ enum ToolRunner {
         let timedOut: Bool
         /// The tool asked for the password a second time, i.e. the first one was rejected.
         var passwordRejected: Bool { status == 77 }
+        /// expect couldn't start the tool (no free pseudo terminal, process limit …).
+        var couldNotStart: Bool { status == 126 }
     }
 
     static func run(_ tool: String, _ args: [String], timeout: TimeInterval) -> Result {
@@ -58,7 +60,7 @@ enum ToolRunner {
             try process.run()
         } catch {
             reader.readabilityHandler = nil
-            return Result(status: -1, output: error.localizedDescription, timedOut: false)
+            return Result(status: 126, output: error.localizedDescription, timedOut: false)
         }
 
         var timedOut = false
@@ -87,7 +89,12 @@ enum ToolRunner {
     private static let script = #"""
     log_user 0
     set timeout $env(DD_TIMEOUT)
-    spawn -noecho {*}$argv
+    # A failing spawn would otherwise end in a Tcl stack trace whose last line – all that the
+    # error message shows – is just "(file … line N)".
+    if {[catch {spawn -noecho {*}$argv} problem]} {
+        puts "could not start [file tail [lindex $argv 0]]: $problem"
+        exit 126
+    }
     # Per spawned process, so only after spawn. Expect's default keeps just the last 2000
     # bytes – a longer share list would lose its header and read as empty.
     match_max 4000000

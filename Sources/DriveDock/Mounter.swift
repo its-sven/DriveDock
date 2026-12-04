@@ -11,6 +11,13 @@ struct MountError: LocalizedError {
         [EAUTH, EACCES, EPERM, -5045, -5023].contains(code)
     }
 
+    /// Clears up by itself within seconds, so it is worth a quick retry instead of the slow
+    /// backoff: EBUSY while macOS still releases the share's previous connection (seen after
+    /// waking up), EAGAIN when the tool couldn't even be started.
+    var isTransient: Bool {
+        [EBUSY, EAGAIN].contains(code)
+    }
+
     var errorDescription: String? {
         switch code {
         case EACCES, EPERM: tr("Access denied")
@@ -19,6 +26,7 @@ struct MountError: LocalizedError {
         case EEXIST: tr("Already connected elsewhere")
         case ETIMEDOUT: tr("Server not responding (timeout)")
         case ECONNREFUSED: tr("Connection refused")
+        case EBUSY: tr("Busy right now – trying again shortly")
         case EHOSTUNREACH, ENETUNREACH: tr("Server not reachable")
         case -6003: tr("Cancelled")
         default:
@@ -160,7 +168,7 @@ enum Mounter {
         throw error(from: result)
     }
 
-    private static func error(from result: ToolRunner.Result) -> MountError {
+    static func error(from result: ToolRunner.Result) -> MountError {
         let text = result.output.lowercased()
         if result.timedOut { return MountError(code: ETIMEDOUT) }
         if result.passwordRejected || text.contains("authentication error") { return MountError(code: EAUTH) }
@@ -170,14 +178,16 @@ enum Mounter {
         }
         if text.contains("file exists") || text.contains("already mounted") { return MountError(code: EEXIST) }
         if text.contains("connection refused") { return MountError(code: ECONNREFUSED) }
+        if text.contains("resource busy") { return MountError(code: EBUSY) }
         if text.contains("host is down") || text.contains("no route") || text.contains("unreachable") {
             return MountError(code: EHOSTUNREACH)
         }
         let line = result.output
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
-            .last { !$0.isEmpty }?
-            .replacingOccurrences(of: "mount_smbfs: ", with: "")
+            .last { !$0.isEmpty }
+            .map { $0.hasPrefix("mount_smbfs: ") ? String($0.dropFirst("mount_smbfs: ".count)) : $0 }
+        if result.couldNotStart { return MountError(code: EAGAIN, detail: line) }
         return MountError(code: EIO, detail: line ?? tr("mount_smbfs error %lld", Int(result.status)))
     }
 

@@ -241,3 +241,77 @@ struct StoreTests {
         #expect(backups.count == 1)
     }
 }
+
+// MARK: - Connection handling
+
+@Suite("Connection handling")
+struct ConnectionHandlingTests {
+    @Test func busyAndUnstartableToolAreTransient() {
+        let busy = Mounter.error(from: .init(status: 64, output: "mount_smbfs: mount error: //d;u@10.0.0.1/EDV: Resource busy\n", timedOut: false))
+        #expect(busy.code == EBUSY)
+        #expect(busy.isTransient)
+        let unstartable = Mounter.error(from: .init(status: 126, output: "could not start mount_smbfs: no more ptys\n", timedOut: false))
+        #expect(unstartable.code == EAGAIN)
+        #expect(unstartable.isTransient)
+        #expect(unstartable.localizedDescription == "could not start mount_smbfs: no more ptys")
+        let timeout = Mounter.error(from: .init(status: 124, output: "", timedOut: true))
+        #expect(!timeout.isTransient)
+    }
+
+    /// A share that times out only now and then must not end up as "no access".
+    @Test func onlyRepeatedTimeoutsMeanNoAccess() {
+        var strikes: [String: Int] = [:]
+        var never: [String] = []
+        for _ in 0..<2 {
+            (strikes, never) = ConnectionManager.countTimeouts(strikes, timedOut: ["C$", "Data"], mounted: ["Public"], limit: 3)
+            #expect(never.isEmpty)
+        }
+        // "Data" mounts this time, "C$" times out a third time.
+        (strikes, never) = ConnectionManager.countTimeouts(strikes, timedOut: ["C$"], mounted: ["Public", "Data"], limit: 3)
+        #expect(never == ["C$"])
+        #expect(strikes["Data"] == nil)
+        // Nothing mounted: the server as a whole is slow, no strike.
+        (strikes, never) = ConnectionManager.countTimeouts([:], timedOut: ["Data"], mounted: [], limit: 1)
+        #expect(never.isEmpty && strikes.isEmpty)
+    }
+
+    @Test func failuresWithTheSameErrorAreGrouped() {
+        let timeout = "Server not responding (timeout)"
+        let summary = ConnectionManager.summarize(
+            ["A", "B", "C", "D", "E"].map { ($0, timeout) } + [("F", "Access denied")])
+        #expect(summary == "A, B, C +2: \(timeout); F: Access denied")
+        #expect(ConnectionManager.summarize([]) == "")
+        #expect(ConnectionManager.summarize([("", "Login failed")]) == "Login failed")
+    }
+
+    @Test func firstReachableWaitsOnlyForEarlierAddresses() {
+        #expect(Reachability.decision([nil, true]) == .pending)
+        #expect(Reachability.decision([false, true]) == .host(1))
+        #expect(Reachability.decision([true, nil]) == .host(0))
+        #expect(Reachability.decision([false, false]) == .none)
+        #expect(Reachability.decision([]) == .none)
+    }
+
+    @Test func reachabilityAgainstALocalPort() async throws {
+        let listener = socket(AF_INET, SOCK_STREAM, 0)
+        try #require(listener >= 0)
+        defer { close(listener) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_port = 0
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(listener, $0, length) == 0 && getsockname(listener, $0, &length) == 0
+            }
+        }
+        try #require(bound && listen(listener, 4) == 0)
+        let port = Int(UInt16(bigEndian: address.sin_port))
+
+        let start = Date()
+        #expect(await Reachability.firstReachable(hosts: ["127.0.0.1", "nothing-here.invalid"], port: port) == "127.0.0.1")
+        #expect(Date().timeIntervalSince(start) < 2)
+        #expect(await Reachability.firstReachable(hosts: ["nothing-here.invalid", "127.0.0.1"], port: port) == "127.0.0.1")
+    }
+}

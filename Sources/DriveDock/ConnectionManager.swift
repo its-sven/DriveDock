@@ -28,7 +28,7 @@ final class ConnectionManager: ObservableObject {
         return home.appendingPathComponent(name, isDirectory: true)
     }()
 
-    private static let retryInterval: TimeInterval = 20
+    nonisolated private static let retryInterval: TimeInterval = 20
     /// How often "all shares" profiles look for shares that were added or removed on the server.
     private static let rediscoveryInterval: TimeInterval = 15 * 60
     /// Mounts per profile that run at the same time.
@@ -66,6 +66,14 @@ final class ConnectionManager: ObservableObject {
     /// connect, waking up and network changes.
     private var retryAfter: [UUID: Date] = [:]
     private var failureCount: [UUID: Int] = [:]
+    /// The last check didn't reach the server, though the mount table may still list its shares
+    /// (macOS keeps them while it waits for the server). They don't work meanwhile, so the
+    /// profile stays "unreachable" until a check gets through – instead of flipping back to
+    /// "connected" on every pass because the mount table still lists them.
+    private var serverDown: Set<UUID> = []
+    /// Per profile: listed shares that timed out in consecutive attempts while others mounted.
+    private var timeoutStrikes: [UUID: [String: Int]] = [:]
+    private static let timeoutsBeforeNoAccess = 3
     private var pendingReconcile: Task<Void, Never>?
     private var pendingReconcileDeadline: Date?
 
@@ -197,11 +205,20 @@ final class ConnectionManager: ObservableObject {
         failureCount.removeAll()
     }
 
-    private func noteFailure(_ id: UUID) {
+    /// A delay shorter than the timer interval (transient errors) also schedules that retry.
+    /// Not through reconcile(after:): a reconcile already pending for an earlier moment would
+    /// absorb it and run before the retry is due.
+    private func noteFailure(_ id: UUID, firstDelay: TimeInterval = retryInterval) {
         let count = (failureCount[id] ?? 0) + 1
         failureCount[id] = count
-        let delay = min(Self.retryInterval * pow(2, Double(count - 1)), 300)
+        let delay = min(firstDelay * pow(2, Double(count - 1)), 300)
         retryAfter[id] = Date().addingTimeInterval(delay)
+        if delay < Self.retryInterval {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(delay + 0.1))
+                self?.reconcile()
+            }
+        }
     }
 
     private func noteSuccess(_ id: UUID) {
@@ -238,6 +255,10 @@ final class ConnectionManager: ObservableObject {
             let mountedCount = wanted.filter { MountTable.isMounted(mountPoint(for: c, share: $0), in: mounted) }.count
 
             if !wanted.isEmpty, mountedCount == wanted.count {
+                if serverDown.contains(c.id) {
+                    if mayRetry(c.id) { connect(c, manual: false) }
+                    continue
+                }
                 setStatus(.connected, for: c.id)
                 // "All shares": look for new or removed shares now and then, without showing
                 // "Connecting" for it.
@@ -481,12 +502,14 @@ final class ConnectionManager: ObservableObject {
             }
             guard let host = await Reachability.firstReachable(hosts: c.allHosts, port: c.effectivePort) else {
                 if isCurrent(c.id, attempt: attempt) {
+                    serverDown.insert(c.id)
                     setStatus(.unreachable, for: c.id)
                     noteFailure(c.id)
                 }
                 return finishConnect(c, attempt: attempt, mounted: [])
             }
             guard isCurrent(c.id, attempt: attempt) else { return finishConnect(c, attempt: attempt, mounted: []) }
+            serverDown.remove(c.id)
 
             // Listing the shares is also a single login check. If it works, a share that later
             // refuses access is a permission problem and not a wrong password – no lockout risk.
@@ -517,14 +540,17 @@ final class ConnectionManager: ObservableObject {
                     return finishConnect(c, attempt: attempt, mounted: [])
                 } catch {
                     guard isCurrent(c.id, attempt: attempt) else { return finishConnect(c, attempt: attempt, mounted: []) }
-                    // Keep using the last share list; ask the server again only at the next
-                    // regular rediscovery instead of on every retry.
-                    discoveredAt[c.id] = Date()
+                    // Without any share list there is nothing to mount yet: retry with the
+                    // backoff. (Marking it as discovered here made the profile report "no
+                    // accessible shares" and wait for the next regular rediscovery, 15 minutes.)
                     if c.mountsAll, discovered[c.id] == nil {
                         setStatus(.error(tr("Could not load the shares: %@", error.localizedDescription)), for: c.id)
                         noteFailure(c.id)
                         return finishConnect(c, attempt: attempt, mounted: [])
                     }
+                    // Keep using the last share list; ask the server again only at the next
+                    // regular rediscovery instead of on every retry.
+                    discoveredAt[c.id] = Date()
                 }
             }
 
@@ -564,14 +590,16 @@ final class ConnectionManager: ObservableObject {
             }
             let nowMounted = MountTable.mountPoints()
             let mountedNow = wanted.filter { MountTable.isMounted(mountPoint(for: c, share: $0), in: nowMounted) }
+            func failed(with code: Int32) -> [String] {
+                results.filter { ($0.error as? MountError)?.code == code && isListed($0.share) }.map(\.share)
+            }
             // Same for shares that never answer while other shares of the same login do mount
-            // (a successful listing is not enough: then the whole server may be the problem).
-            let hiddenFromUser = results
-                .filter { result in
-                    guard let code = (result.error as? MountError)?.code, isListed(result.share) else { return false }
-                    return code == ENOENT || (code == ETIMEDOUT && !mountedNow.isEmpty)
-                }
-                .map(\.share)
+            // (a successful listing is not enough: then the whole server may be the problem) –
+            // but only after several attempts: a single timeout is just as often a slow network.
+            let (strikes, neverAnswering) = Self.countTimeouts(timeoutStrikes[c.id] ?? [:], timedOut: failed(with: ETIMEDOUT),
+                                                               mounted: mountedNow, limit: Self.timeoutsBeforeNoAccess)
+            timeoutStrikes[c.id] = strikes.isEmpty ? nil : strikes
+            let hiddenFromUser = failed(with: ENOENT) + neverAnswering
             if !authFailures.isEmpty {
                 if loginVerified || !mountedNow.isEmpty {
                     addDenied(authFailures, for: c.id)
@@ -587,10 +615,11 @@ final class ConnectionManager: ObservableObject {
             }
             addDenied(hiddenFromUser, for: c.id)
             let noAccess = Set(authFailures + hiddenFromUser)
-            let failures = results.compactMap { result -> String? in
+            let failures = results.compactMap { result -> (share: String, error: Error)? in
                 guard let error = result.error, !noAccess.contains(result.share) else { return nil }
-                return "\(result.share): \(error.localizedDescription)"
+                return (result.share, error)
             }
+            let summary = Self.summarize(failures.map { ($0.share, $0.error.localizedDescription) })
 
             let total = targets(of: c).count
             if total == 0, !results.isEmpty {
@@ -598,17 +627,53 @@ final class ConnectionManager: ObservableObject {
                 let names = (denied[c.id] ?? []).sorted().joined(separator: ", ")
                 setStatus(.error(failures.isEmpty
                     ? tr("No access to %@ – the login works, but the server refuses these shares", names)
-                    : failures.joined(separator: "; ")), for: c.id)
+                    : summary), for: c.id)
             } else if mountedNow.count == total {
                 setStatus(.connected, for: c.id)
-            } else if !mountedNow.isEmpty {
-                setStatus(.partial(mounted: mountedNow.count, total: total, detail: failures.joined(separator: "; ")), for: c.id)
+                noteSuccess(c.id)
             } else {
-                setStatus(.error(failures.isEmpty ? tr("No share connected") : failures.joined(separator: "; ")), for: c.id)
+                // No failure of its own: a share that was mounted went away meanwhile.
+                if !mountedNow.isEmpty {
+                    setStatus(.partial(mounted: mountedNow.count, total: total,
+                                       detail: failures.isEmpty ? tr("the rest is not connected") : summary), for: c.id)
+                } else {
+                    setStatus(.error(failures.isEmpty ? tr("No share connected") : summary), for: c.id)
+                }
+                let transient = failures.allSatisfy { ($0.error as? MountError)?.isTransient == true }
+                noteFailure(c.id, firstDelay: transient ? 5 : Self.retryInterval)
             }
-            if mountedNow.count == total { noteSuccess(c.id) } else { noteFailure(c.id) }
             finishConnect(c, attempt: attempt, mounted: [])
         }
+    }
+
+    /// Windows doesn't answer at all for some shares the user may not open. Counts, per share,
+    /// the attempts in a row in which it timed out while others of the same login mounted, and
+    /// returns the shares that reached `limit`. A share that mounts starts again from zero.
+    nonisolated static func countTimeouts(_ strikes: [String: Int], timedOut: [String], mounted: [String],
+                                          limit: Int) -> (strikes: [String: Int], neverAnswering: [String]) {
+        var strikes = strikes
+        mounted.forEach { strikes[$0] = nil }
+        // Nothing mounted: the whole server may be slow – that says nothing about a single share.
+        guard !mounted.isEmpty else { return (strikes, []) }
+        timedOut.forEach { strikes[$0, default: 0] += 1 }
+        return (strikes, timedOut.filter { strikes[$0, default: 0] >= limit })
+    }
+
+    /// One entry per error instead of one per share, so a server that times out for twenty
+    /// shares doesn't fill the menu: "A, B, C +17: Server not responding (timeout)".
+    nonisolated static func summarize(_ failures: [(share: String, message: String)], namesShown: Int = 3) -> String {
+        var messages: [String] = []
+        var shares: [String: [String]] = [:]
+        for failure in failures {
+            if shares[failure.message] == nil { messages.append(failure.message) }
+            shares[failure.message, default: []].append(failure.share)
+        }
+        return messages.map { message in
+            let names = shares[message] ?? []
+            var list = names.prefix(namesShown).joined(separator: ", ")
+            if names.count > namesShown { list += " +\(names.count - namesShown)" }
+            return list.isEmpty ? message : "\(list): \(message)"
+        }.joined(separator: "; ")
     }
 
     private func addDenied(_ shares: [String], for id: UUID) {
@@ -745,6 +810,7 @@ final class ConnectionManager: ObservableObject {
         noteSuccess(c.id)
         authBlocked.remove(c.id)
         paused.remove(c.id)
+        serverDown.remove(c.id)
         setStatus(nil, for: c.id)
 
         let old = connections.first { $0.id == c.id }
@@ -799,6 +865,7 @@ final class ConnectionManager: ObservableObject {
         discovered[c.id] = nil
         discoveredAt[c.id] = nil
         denied[c.id] = nil
+        timeoutStrikes[c.id] = nil
         unmount(mountsInside(old, mounted: MountTable.mountPoints())) { [weak self] _ in
             guard let self, let current = connections.first(where: { $0.id == c.id }) else { return }
             if old.mountFolderName != current.mountFolderName {
@@ -821,6 +888,8 @@ final class ConnectionManager: ObservableObject {
             discovered[c.id] = nil
             discoveredAt[c.id] = nil
             denied[c.id] = nil
+            timeoutStrikes[c.id] = nil
+            serverDown.remove(c.id)
             paused.remove(c.id)
             authBlocked.remove(c.id)
             pendingConnect.remove(c.id)

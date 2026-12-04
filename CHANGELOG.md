@@ -5,6 +5,28 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- A server that stops answering no longer flips between *Connected* and *Server not reachable*
+  every few seconds. While macOS still lists its shares, they don't work either, so DriveDock now
+  stays at *not reachable* until a check gets through again.
+- A share that timed out once while the others mounted (common right after waking up) was
+  treated as "no access" and left out for 15 minutes. That now takes three timeouts in a row;
+  until then, DriveDock keeps retrying it.
+- If loading the share list failed before the first successful load (e.g. *Broken pipe*), the
+  server showed *No accessible shares found* and waited 15 minutes. It now retries like any
+  other failure.
+- *Resource busy* after waking up (macOS is still releasing the previous connection) is retried
+  after 5 seconds instead of being shown as an error with the normal waiting time.
+- The partial status no longer ends in an empty "– " when a share went away during a connect.
+- A mount tool that couldn't be started now says why, instead of a cryptic
+  `(file "…/with-password.exp" line 3)`.
+
+### Changed
+- Several failed shares with the same error are summarized: "A, B, C +5: Server not responding
+  (timeout)" instead of one entry per share.
+- The reachability check gives a network that is still coming up (Wi-Fi, VPN) its full 3 seconds
+  instead of failing right away, and checks all addresses of a server at the same time.
+
 ## [0.6.0] – 2026-11-22
 
 ### Changed
