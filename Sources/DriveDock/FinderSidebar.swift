@@ -96,6 +96,23 @@ enum FinderSidebar {
         UserDefaults.standard.set(2, forKey: key)
     }
 
+    /// Points every favorite that resolves to `old` or a folder below it at the same folder below
+    /// `new`, in the same place of the list. Entries whose new folder doesn't exist are left
+    /// alone. Run while the old folders still exist – afterwards they no longer resolve.
+    static func moveEntries(from old: URL, to new: URL) {
+        guard let list = favorites() else { return }
+        let oldPath = old.standardizedFileURL.path
+        for item in items(of: list) {
+            guard let path = (LSSharedFileListItemCopyResolvedURL(item, resolveFlags, nil)?.takeRetainedValue() as URL?)?
+                .standardizedFileURL.path,
+                  path == oldPath || path.hasPrefix(oldPath + "/") else { continue }
+            let target = URL(fileURLWithPath: new.path + path.dropFirst(oldPath.count), isDirectory: true)
+            guard FileManager.default.fileExists(atPath: target.path),
+                  LSSharedFileListInsertItemURL(list, item, nil, nil, target as CFURL, nil, nil) != nil else { continue }
+            LSSharedFileListItemRemove(list, item)
+        }
+    }
+
     /// Adds the folder once; if the user removes it later, it stays removed.
     static func addOnFirstLaunch(_ url: URL) {
         let key = "didAddSidebarFavorite"

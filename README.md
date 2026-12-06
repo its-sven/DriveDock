@@ -27,7 +27,7 @@ DriveDock fixes that. You set up a server once, and its shares stay in Finder, u
 
 - **Always connected.** Shares are mounted at login and reconnected automatically after sleep, network changes and VPN connects. Unreachable servers are retried quietly, less often the longer they stay away. No error pop-ups.
 - **Several users per server.** Each server profile (server + login) gets its own SMB session, so `\\fileserver\Data` can be mounted as *you* and as *admin* at the same time.
-- **Clean Finder integration.** Every profile is a folder in `~/Network Drives` (`~/Netzlaufwerke` on German systems) with its own entry in the Finder sidebar, named the way you named it; its shares appear inside.
+- **Clean Finder integration.** Every profile is a folder in `~/Network Drives` (`~/Netzlaufwerke` on German systems) with its own entry in the Finder sidebar, named the way you named it; its shares appear inside. The shares themselves are mounted outside your home folder (see [How it works](#how-it-works)), so macOS never counts the server's files as your documents.
 - **All shares, like Windows.** Optionally mount everything a server offers to that user. New shares show up by themselves, and you can opt out of single ones. Or pick shares by hand from a searchable list loaded from the server.
 - **Knows the difference between "wrong password" and "no access".** Shares the user isn't allowed to open are marked *no access* and not retried in a loop. A wrong password stops automatic retries right away, so Active Directory accounts don't get locked.
 - **Works on domain-joined Macs.** If the Mac is logged in to Active Directory, macOS likes to use *that* Kerberos ticket instead of the credentials you entered. DriveDock makes sure the account you configured is the one that logs in, or deliberately uses the Mac's domain login if you prefer.
@@ -148,10 +148,13 @@ SMB shares are mounted with `mount_smbfs`, and share lists come from `smbutil vi
 
 Both tools only read passwords from a terminal, so they run under `expect` and receive the password through the environment, never as a command line argument. WebDAV shares are mounted through NetFS.
 
+The shares are mounted in `/Users/Shared/DriveDock/<user>/Network Drives` (a folder only you can open), and `~/Network Drives` is a symlink to it. Mounted inside the home folder, the files of a server that offers a search (Windows Search) showed up in Spotlight queries for the home folder. The storage overview then counted them as *Documents* and listed them under large files, where *Delete* deletes them on the server. Spotlight doesn't follow the symlink, and paths like `~/Network Drives/Server/Share/…` keep working, e.g. linked images in InDesign documents. Older versions mounted inside `~/Network Drives` itself; DriveDock moves that layout once (it disconnects the shares, and moves nothing that isn't its own).
+
 | File | Purpose |
 |---|---|
 | `ConnectionManager.swift` | Desired-vs-actual reconciliation, reconnect triggers and backoff, share discovery |
 | `Mounter.swift` | SMB via `mount_smbfs`, WebDAV via NetFS, mount table |
+| `MountLocation.swift` | The mount folder outside the home folder and the link to it |
 | `ShareBrowser.swift` | Share lists via `smbutil view` |
 | `ToolRunner.swift` | Runs CLI tools with a hard timeout; passwords via `expect` |
 | `VolumeEvents.swift` | Mount and unmount events from the kernel |
@@ -162,7 +165,7 @@ Both tools only read passwords from a terminal, so they run under `expect` and r
 | `DriveDockApp.swift` | App lifecycle, menu bar item, server window |
 | `MenuView.swift`, `SettingsView.swift`, `DesignKit.swift` | User interface |
 | `DeveloperMode.swift` | Demo mode, screenshots, UI stress test |
-| `Tests/DriveDockTests` | Unit tests: share list parsing, tool runner, mount table, server list |
+| `Tests/DriveDockTests` | Unit tests: share list parsing, tool runner, mount table, mount folder, server list |
 
 ## Privacy and security
 

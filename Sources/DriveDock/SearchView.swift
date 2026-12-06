@@ -235,8 +235,10 @@ final class SearchModel: ObservableObject {
         Task { await Blocking.run { NSWorkspace.shared.activateFileViewerSelecting(urls) } }
     }
 
+    /// As the user knows them (~/Netzlaufwerke/…), not the real mount folder: those are the
+    /// paths that stay valid and that other documents already use.
     func copyPaths(_ hits: [NetworkSearch.Hit]) {
-        copy(hits.map(\.url.path).joined(separator: "\n"))
+        copy(hits.map { manager.visiblePath($0.url) }.joined(separator: "\n"))
     }
 
     func copyWindowsPaths(_ hits: [NetworkSearch.Hit]) {

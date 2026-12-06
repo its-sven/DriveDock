@@ -357,3 +357,141 @@ struct NetworkSearchTests {
         #expect(scope.windowsPath(of: hit) == #"\\srvfs1.example.lu\Marketing\03 Logos\2024\logo.png"#)
     }
 }
+
+// MARK: - Mount folder
+
+@Suite("Mount folder outside the home folder")
+struct MountLocationTests {
+    /// A fake home folder and a fake /Users/Shared in a temporary folder – nothing outside it is touched.
+    private func makeLocation() throws -> (location: MountLocation, dir: URL) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dd-location-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("home"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("Shared"), withIntermediateDirectories: true)
+        let location = MountLocation(visible: dir.appendingPathComponent("home/Netzlaufwerke", isDirectory: true),
+                                     userFolder: dir.appendingPathComponent("Shared/DriveDock/tester", isDirectory: true))
+        return (location, dir)
+    }
+
+    private func mode(_ url: URL) -> mode_t {
+        var info = stat()
+        lstat(url.path, &info)
+        return info.st_mode & 0o7777
+    }
+
+    @Test func pathsOnly() {
+        let location = MountLocation.standard(visible: URL(fileURLWithPath: "/Users/a/Netzlaufwerke", isDirectory: true))
+        #expect(location.real.path == "/Users/Shared/DriveDock/\(NSUserName())/Netzlaufwerke")
+        #expect(location.sharedFolder.path == "/Users/Shared/DriveDock")
+        let file = "/srvfs1 - Sven/Marketing/Links/Logo.tif"
+        #expect(location.visiblePath(location.real.path + file) == "/Users/a/Netzlaufwerke" + file)
+        #expect(location.visiblePath(location.real.path + "X/a") == location.real.path + "X/a")
+        #expect(location.visiblePath("/Volumes/Marketing/a") == "/Volumes/Marketing/a")
+    }
+
+    @Test func firstLaunchCreatesFoldersAndLink() throws {
+        let (location, dir) = try makeLocation()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(location.visibleState() == .missing)
+        try location.prepare()
+        try location.link()
+        #expect(location.isLinked)
+        #expect(mode(location.sharedFolder) == 0o1777)
+        #expect(mode(location.userFolder) == 0o700)
+        // Old paths resolve through the link.
+        try FileManager.default.createDirectory(at: location.real.appendingPathComponent("Server/Share"), withIntermediateDirectories: true)
+        #expect(FileManager.default.fileExists(atPath: location.visible.path + "/Server/Share"))
+        // Again: nothing changes.
+        try location.prepare()
+        try location.link()
+        #expect(location.isLinked)
+    }
+
+    @Test func wrongOrDeletedLinkIsRepaired() throws {
+        let (location, dir) = try makeLocation()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try location.prepare()
+        try FileManager.default.createSymbolicLink(atPath: location.visible.path, withDestinationPath: dir.path)
+        #expect(location.visibleState() == .link(dir.path))
+        try location.link()
+        #expect(location.isLinked)
+        unlink(location.visible.path)
+        try location.link()
+        #expect(location.isLinked)
+    }
+
+    @Test func refusesALinkInPlaceOfTheUserFolder() throws {
+        let (location, dir) = try makeLocation()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: location.sharedFolder, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: location.userFolder.path, withDestinationPath: dir.path)
+        #expect(throws: MountLocation.Problem.self) { try location.prepare() }
+    }
+
+    @Test func oldLayoutWithOnlyLeftoversBecomesTheLink() throws {
+        let (location, dir) = try makeLocation()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fm = FileManager.default
+        let profile = location.visible.appendingPathComponent("srvfs1 - Sven", isDirectory: true)
+        try fm.createDirectory(at: profile.appendingPathComponent("Marketing"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: profile.appendingPathComponent("EDV"), withIntermediateDirectories: true)
+        try Data().write(to: profile.appendingPathComponent("Icon\r"))
+        try Data().write(to: profile.appendingPathComponent("EDV/.DS_Store"))
+        try Data().write(to: location.visible.appendingPathComponent(".DS_Store"))
+        #expect(location.visibleState() == .folder)
+        #expect(MountLocation.foreignItems(in: location.visible).isEmpty)
+
+        try location.prepare()
+        try location.replaceOldFolder()
+        #expect(location.isLinked)
+        #expect(!fm.fileExists(atPath: location.real.appendingPathComponent("srvfs1 - Sven/EDV").path))
+    }
+
+    @Test func filesOfTheUserStopTheMove() throws {
+        let (location, dir) = try makeLocation()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fm = FileManager.default
+        let share = location.visible.appendingPathComponent("srvfs1 - Sven/Marketing", isDirectory: true)
+        try fm.createDirectory(at: share, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: share.appendingPathComponent("Draft.indd"))
+        try Data("x".utf8).write(to: location.visible.appendingPathComponent("notes.txt"))
+        #expect(MountLocation.foreignItems(in: location.visible) == ["notes.txt", "srvfs1 - Sven/Marketing/Draft.indd"])
+
+        try location.prepare()
+        #expect(throws: MountLocation.Problem.self) { try location.replaceOldFolder() }
+        #expect(location.visibleState() == .folder)
+        #expect(fm.fileExists(atPath: share.appendingPathComponent("Draft.indd").path))
+        #expect(fm.fileExists(atPath: location.visible.appendingPathComponent("notes.txt").path))
+    }
+
+    /// Checked before disconnecting: what lies in a mounted share is on the server, not the user's.
+    @Test func mountedSharesAreNotForeign() throws {
+        let (location, dir) = try makeLocation()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let share = location.visible.appendingPathComponent("srvfs1 - Sven/Marketing", isDirectory: true)
+        try FileManager.default.createDirectory(at: share, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: share.appendingPathComponent("Draft.indd"))
+        #expect(MountLocation.foreignItems(in: location.visible, mounted: [share.path]).isEmpty)
+        #expect(MountLocation.foreignItems(in: location.visible) == ["srvfs1 - Sven/Marketing/Draft.indd"])
+    }
+
+    /// A link the user wrote relative to the home folder still leads to the real folder.
+    @Test func relativeLinkCountsAsCorrect() throws {
+        let (location, dir) = try makeLocation()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try location.prepare()
+        let relative = "../" + location.real.path.dropFirst(dir.path.count + 1)
+        #expect(symlink(relative, location.visible.path) == 0)
+        #expect(location.isLinked)
+        try location.link()
+        #expect(location.visibleState() == .link(relative))
+    }
+
+    /// getfsstat lists where a share really is mounted; the link path never shows up there.
+    @Test func mountTableComparesRealPaths() {
+        let location = MountLocation.standard(visible: URL(fileURLWithPath: "/Users/a/Netzlaufwerke", isDirectory: true))
+        let real = location.real.appendingPathComponent("srvfs1 - Sven/Marketing", isDirectory: true)
+        let table: Set<String> = [real.path]
+        #expect(MountTable.isMounted(real, in: table))
+        #expect(!MountTable.isMounted(URL(fileURLWithPath: "/Users/a/Netzlaufwerke/srvfs1 - Sven/Marketing"), in: table))
+    }
+}

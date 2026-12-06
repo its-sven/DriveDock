@@ -684,13 +684,15 @@ private final class GeneralState: ObservableObject {
     /// nil until the (slow) sidebar lookup has answered.
     @Published var inSidebar: Bool?
 
+    /// `folder`: the real mount folder – sidebar entries resolve to it, not to the link.
     @MainActor
-    func loadSidebarState() async {
-        inSidebar = await FinderSidebar.isListed(ConnectionManager.mountRoot)
+    func loadSidebarState(_ folder: URL) async {
+        inSidebar = await FinderSidebar.isListed(folder)
     }
 }
 
 private struct GeneralSettingsView: View {
+    @EnvironmentObject private var manager: ConnectionManager
     @StateObject private var state = GeneralState()
 
     private var rootFolderDisplayPath: String {
@@ -749,9 +751,9 @@ private struct GeneralSettingsView: View {
                             .foregroundStyle(.green)
                     case false?:
                         Button("Add") {
-                            let root = ConnectionManager.mountRoot
+                            let root = manager.mountBase
                             FinderSidebar.perform { FinderSidebar.add(root) }
-                            Task { await state.loadSidebarState() }
+                            Task { await state.loadSidebarState(root) }
                         }
                     case nil:
                         ProgressView().controlSize(.small)
@@ -762,7 +764,7 @@ private struct GeneralSettingsView: View {
         .formStyle(.grouped)
         .navigationTitle("General")
         .safeAreaInset(edge: .bottom) { CreditFooter() }
-        .task { await state.loadSidebarState() }
+        .task(id: manager.mountBase) { await state.loadSidebarState(manager.mountBase) }
     }
 }
 

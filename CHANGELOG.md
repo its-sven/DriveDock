@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.0] – 2026-12-06
+
 ### Added
 - **Search in network drives** (magnifying glass in the menu, ⌘F): finds files in the connected
   shares through the file server's own index and opens them by path. On current macOS (seen on 27.2), Finder
@@ -17,6 +19,16 @@ versions follow [Semantic Versioning](https://semver.org/).
   missing or the shared folders aren't in its index).
 
 ### Changed
+- **Shares are now mounted outside the home folder**, in `/Users/Shared/DriveDock/<user>/` (only
+  you can open your folder), and `~/Netzlaufwerke` / `~/Network Drives` is a link to it. With
+  the mounts inside the home folder, Spotlight answered searches for it with the files of servers
+  that offer a search (Windows Search): the storage overview counted hundreds of GB of server
+  files as *Documents* and listed them under large files – where *Delete* deletes them on the
+  server. Old paths keep working through the link, e.g. linked images in InDesign or
+  Illustrator documents; the Finder sidebar entries are moved along. The first launch of this
+  version disconnects the shares once and moves the folder. If the folder contains files that
+  aren't DriveDock's, nothing is disconnected; if a share can't be disconnected (a file is open),
+  the folder stays where it is. Either way the next launch tries again.
 - Several failed shares with the same error are summarized: "A, B, C +5: Server not responding
   (timeout)" instead of one entry per share.
 - The reachability check gives a network that is still coming up (Wi-Fi, VPN) its full 3 seconds
@@ -155,7 +167,8 @@ First public release.
 - Activity log at `~/Library/Logs/DriveDock.log`.
 - Universal build (Apple Silicon and Intel), DMG and ZIP releases, Homebrew cask.
 
-[Unreleased]: https://github.com/its-sven/DriveDock/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/its-sven/DriveDock/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/its-sven/DriveDock/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/its-sven/DriveDock/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/its-sven/DriveDock/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/its-sven/DriveDock/compare/v0.5.0...v0.5.1

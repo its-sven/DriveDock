@@ -82,9 +82,21 @@ final class ConnectionManager: ObservableObject {
     private var timer: Timer?
     private var observers: [NSObjectProtocol] = []
     private var volumeEvents: VolumeEvents?
+    /// Where the mounts really live (see MountLocation) and the folder they are in right now:
+    /// the real folder outside the home folder, or ~/<name> itself while the old layout
+    /// couldn't be moved yet. All mount paths – and so all comparisons with the mount table,
+    /// which lists real paths – are built from `mountBase`.
+    private let location: MountLocation
+    @Published private(set) var mountBase: URL
+    /// False until the mount folder is in place at launch: no reconcile and no connect may
+    /// mount anything into a folder that is about to be moved.
+    private var started = false
+    private var connectsWhileStarting: Set<UUID> = []
     private var lastUnresponsiveNote = Date.distantPast
 
     init() {
+        location = .standard(visible: Self.mountRoot)
+        mountBase = location.isLinked ? location.real : Self.mountRoot
         connections = store.load()
         start()
     }
@@ -93,6 +105,9 @@ final class ConnectionManager: ObservableObject {
     /// timers, mounts, keychain access or Finder changes.
     init(demo connections: [Connection], status: [UUID: ConnectionStatus], discovered: [UUID: [ShareBrowser.Share]],
          denied: [UUID: Set<String>], mountedShares: [UUID: [String]]) {
+        // Paths only: the demo never creates or moves folders.
+        location = .standard(visible: Self.mountRoot)
+        mountBase = Self.mountRoot
         self.connections = connections
         self.status = status
         self.discovered = discovered
@@ -106,10 +121,6 @@ final class ConnectionManager: ObservableObject {
     // MARK: - Lifecycle
 
     private func start() {
-        try? FileManager.default.createDirectory(at: Self.mountRoot, withIntermediateDirectories: true)
-        let root = Self.mountRoot
-        FinderSidebar.perform { FinderSidebar.addOnFirstLaunch(root) }
-
         timer = Timer.scheduledTimer(withTimeInterval: Self.retryInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.reconcile() }
         }
@@ -142,11 +153,143 @@ final class ConnectionManager: ObservableObject {
 
         migrateLegacyMounts { [weak self] in
             guard let self else { return }
-            let root = Self.mountRoot
+            let root = mountBase
             FinderSidebar.perform { FinderSidebar.migrateToProfileFolders(root: root) }
-            connections.forEach { self.prepareFinderEntry($0, addToSidebar: true) }
-            reconcile()
+            placeMountFolder { [weak self] in
+                guard let self else { return }
+                started = true
+                let base = mountBase
+                FinderSidebar.perform { FinderSidebar.addOnFirstLaunch(base) }
+                connections.forEach { self.prepareFinderEntry($0, addToSidebar: true) }
+                reconcile()
+                let waiting = connectsWhileStarting
+                connectsWhileStarting = []
+                connections.filter { waiting.contains($0.id) }.forEach { self.connect($0) }
+            }
         }
+    }
+
+    // MARK: - Mount folder
+
+    /// Puts the mount folder outside the home folder (see MountLocation) and ~/<name> as a link
+    /// to it, moving the layout of older versions. Idempotent: with the link in place it only
+    /// checks the folders. Whatever fails, DriveDock keeps working – in the old folder if need be.
+    private func placeMountFolder(then done: @escaping () -> Void) {
+        let location = location
+        do {
+            try location.prepare()
+        } catch {
+            // Shares from before a relaunch may still be mounted there: switching folders would
+            // mount them a second time (which fails) and cut the link old paths rely on.
+            let real = location.real.path + "/"
+            if location.isLinked, MountTable.mountPoints().contains(where: { $0.hasPrefix(real) }) {
+                ActivityLog.write("Mount folder \(location.real.path): \(error.localizedDescription) – kept, shares are mounted there")
+                mountBase = location.real
+                return done()
+            }
+            ActivityLog.write("Mount folder \(location.real.path) not available (\(error.localizedDescription)) – using \(location.visible.path)")
+            useHomeFolder()
+            return done()
+        }
+        switch location.visibleState() {
+        case .link(let target) where location.leadsToReal(target):
+            mountBase = location.real
+            done()
+        case .missing, .link:
+            // First launch, or the user deleted the link or pointed it elsewhere.
+            let state = location.visibleState()
+            do {
+                try location.link()
+                if state != .missing { ActivityLog.write("Repaired the link \(location.visible.path) → \(location.real.path)") }
+            } catch {
+                ActivityLog.write("Could not create the link \(location.visible.path): \(error.localizedDescription)")
+            }
+            mountBase = location.real
+            done()
+        case .other:
+            ActivityLog.write("\(location.visible.path) is a file, not touched – the shares are in \(location.real.path)")
+            mountBase = location.real
+            done()
+        case .folder:
+            moveOldMountFolder(then: done)
+        }
+    }
+
+    /// Falls back to mounting in ~/<name> itself, as before 0.7.
+    private func useHomeFolder() {
+        if case .link = location.visibleState() { unlink(location.visible.path) }
+        try? FileManager.default.createDirectory(at: location.visible, withIntermediateDirectories: true)
+        mountBase = location.visible
+    }
+
+    /// The layout before 0.7 (or a folder the user put in place of the link): disconnects
+    /// what is mounted there, then replaces the folder by the link. Never moves or deletes
+    /// content – only empty folders and DriveDock's own leftover files. If something can't be
+    /// disconnected (a file is open) or the folder holds files of the user, it stays as it is
+    /// for this session and the next launch tries again.
+    private func moveOldMountFolder(then done: @escaping () -> Void) {
+        let location = location
+        let old = location.visible
+        let inside = { MountTable.mountPoints().filter { $0.hasPrefix(old.path + "/") } }
+        let mountedPaths = inside()
+        let mounted = mountedPaths.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        // Files of the user stop the move anyway: find out before disconnecting anything.
+        let foreignBefore = MountLocation.foreignItems(in: old, mounted: mountedPaths)
+        guard foreignBefore.isEmpty else {
+            let names = foreignBefore.prefix(3).joined(separator: ", ") + (foreignBefore.count > 3 ? " …" : "")
+            ActivityLog.write("Mount folder not moved: \(old.path) contains files that aren't DriveDock's (\(names)) – move them elsewhere, the next launch tries again")
+            mountBase = old
+            return done()
+        }
+        ActivityLog.write("Moving the mount folder out of the home folder to \(location.real.path)"
+            + (mounted.isEmpty ? "" : " – disconnecting \(mounted.count) share(s) first"))
+        unmountAll(mounted) { [weak self] errors in
+            guard let self else { return }
+            let stillMounted = inside()
+            if !stillMounted.isEmpty {
+                let reason = errors.first.map { " (\($0.localizedDescription))" } ?? ""
+                ActivityLog.write("Mount folder not moved: \(stillMounted.count) share(s) could not be disconnected\(reason) – next launch tries again")
+                mountBase = old
+                return done()
+            }
+            let foreign = MountLocation.foreignItems(in: old)
+            guard foreign.isEmpty else {
+                let names = foreign.prefix(3).joined(separator: ", ") + (foreign.count > 3 ? " …" : "")
+                ActivityLog.write("Mount folder not moved: \(old.path) contains files that aren't DriveDock's (\(names)) – move them elsewhere, the next launch tries again")
+                mountBase = old
+                return done()
+            }
+            // The new profile folders first: the Finder sidebar entries are pointed at them while
+            // the old folders still exist and can be resolved.
+            let fm = FileManager.default
+            let profiles = Set(((try? fm.contentsOfDirectory(atPath: old.path)) ?? []).filter { !$0.hasPrefix(".") && $0 != "Icon\r" })
+                .union(connections.map(\.mountFolderName))
+            for name in profiles {
+                try? fm.createDirectory(at: location.real.appendingPathComponent(name, isDirectory: true), withIntermediateDirectories: true)
+            }
+            let real = location.real
+            let finish: @MainActor () -> Void = {
+                do {
+                    try location.replaceOldFolder()
+                    self.mountBase = location.real
+                    ActivityLog.write("Mount folder moved to \(location.real.path); \(old.path) now leads there")
+                } catch {
+                    ActivityLog.write("Mount folder not moved: \(error.localizedDescription) – next launch tries again")
+                    self.mountBase = old
+                    FinderSidebar.perform { FinderSidebar.moveEntries(from: real, to: old) }
+                }
+                done()
+            }
+            FinderSidebar.perform {
+                FinderSidebar.moveEntries(from: old, to: real)
+                DispatchQueue.main.async { MainActor.assumeIsolated { finish() } }
+            }
+        }
+    }
+
+    /// A path below the mount folder as the user knows it (~/Netzlaufwerke/…), e.g. for copying.
+    func visiblePath(_ url: URL) -> String {
+        mountBase == location.real ? location.visiblePath(url.path) : url.path
     }
 
     private func volumesChanged(_ flags: UInt32) {
@@ -233,6 +376,7 @@ final class ConnectionManager: ObservableObject {
 
     /// Compares the desired state with the mount table and connects what is missing.
     func reconcile() {
+        guard started else { return }
         let mounted = refreshMountTable()
         cleanUpOrphanMounts(mounted)
         for c in connections where !inFlight.contains(c.id) {
@@ -288,7 +432,7 @@ final class ConnectionManager: ObservableObject {
     /// Mounts below the mount root that belong to no profile (left over after a rename or a
     /// delete while a share was busy) are unmounted, and their empty folders removed.
     private func cleanUpOrphanMounts(_ mounted: Set<String>) {
-        let root = Self.mountRoot.path + "/"
+        let root = mountBase.path + "/"
         let owned = connections.map { profileFolder(for: $0).path + "/" }
         let orphans = mounted
             .filter { $0.hasPrefix(root) && !owned.contains(where: $0.hasPrefix) && !unmounting.contains($0) }
@@ -391,7 +535,7 @@ final class ConnectionManager: ObservableObject {
     func profileFolder(for c: Connection) -> URL {
         // No .standardizedFileURL: it checks reachability on disk, and this runs for every
         // row of the UI on every render.
-        Self.mountRoot.appendingPathComponent(c.mountFolderName, isDirectory: true)
+        mountBase.appendingPathComponent(c.mountFolderName, isDirectory: true)
     }
 
     func mountPoint(for c: Connection, share: String) -> URL {
@@ -453,6 +597,11 @@ final class ConnectionManager: ObservableObject {
     func connect(_ requested: Connection, manual: Bool = true) {
         // Always the current version: callers may hold a copy from before an edit.
         guard let c = connections.first(where: { $0.id == requested.id }) else { return }
+        guard started else {
+            // The mount folder is still being put in place; connect right after.
+            if manual { connectsWhileStarting.insert(c.id) }
+            return
+        }
         if manual {
             paused.remove(c.id)
             authBlocked.remove(c.id)
@@ -743,6 +892,7 @@ final class ConnectionManager: ObservableObject {
     func disconnect(_ c: Connection, then: (() -> Void)? = nil) {
         paused.insert(c.id)
         pendingConnect.remove(c.id)
+        connectsWhileStarting.remove(c.id)
         bumpGeneration(c.id)
         let mounted = mountsInside(c, mounted: MountTable.mountPoints())
         setStatus(mounted.isEmpty ? .paused : .disconnecting, for: c.id)
