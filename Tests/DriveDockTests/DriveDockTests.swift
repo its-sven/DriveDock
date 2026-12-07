@@ -486,6 +486,20 @@ struct MountLocationTests {
         #expect(location.visibleState() == .link(relative))
     }
 
+    /// A link through another path to the same folder (like /System/Volumes/Data/Users/…) counts too.
+    @Test func linkThroughOtherPathCountsAsCorrect() throws {
+        let (location, dir) = try makeLocation()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try location.prepare()
+        let alias = dir.appendingPathComponent("alias")
+        #expect(symlink(dir.path, alias.path) == 0)
+        let target = alias.path + location.real.path.dropFirst(dir.path.count)
+        #expect(symlink(target, location.visible.path) == 0)
+        #expect(location.isLinked)
+        try location.link()
+        #expect(location.visibleState() == .link(target))
+    }
+
     /// getfsstat lists where a share really is mounted; the link path never shows up there.
     @Test func mountTableComparesRealPaths() {
         let location = MountLocation.standard(visible: URL(fileURLWithPath: "/Users/a/Netzlaufwerke", isDirectory: true))

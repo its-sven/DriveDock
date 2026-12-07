@@ -67,10 +67,13 @@ struct MountLocation: Sendable {
         return false
     }
 
-    /// Whether a link target means the real folder – also when written relative or with "..".
+    /// Whether a link target means the real folder – also when written relative, with "..", or
+    /// through another path to the same folder (like /System/Volumes/Data/Users/…).
     func leadsToReal(_ target: String) -> Bool {
-        URL(fileURLWithPath: target, relativeTo: visible.deletingLastPathComponent()).standardizedFileURL.path
-            == real.standardizedFileURL.path
+        let resolved = URL(fileURLWithPath: target, relativeTo: visible.deletingLastPathComponent()).standardizedFileURL.path
+        if resolved == real.standardizedFileURL.path { return true }
+        var a = stat(), b = stat()
+        return stat(resolved, &a) == 0 && stat(real.path, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino
     }
 
     /// Creates the link, or points a wrong one at the real folder. Never touches a folder or file.

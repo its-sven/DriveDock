@@ -258,6 +258,10 @@ enum MountTable {
     private static let lastKnown = LockedValue<Set<String>>([])
 
     private static func readMountTable() -> Set<String>? {
+        readEntries().map { Set($0.map(mountPath)) }
+    }
+
+    private static func readEntries() -> [statfs]? {
         for _ in 0..<3 {
             let needed = getfsstat(nil, 0, MNT_NOWAIT)
             guard needed > 0 else { return nil }
@@ -269,10 +273,47 @@ enum MountTable {
             guard count >= 0 else { return nil }
             // A completely filled buffer may have been too small – read again.
             if count < capacity {
-                return Set((0..<count).map { mountPath(buffer[$0]) })
+                return (0..<count).map { buffer[$0] }
             }
         }
         return nil
+    }
+
+    /// The mount points among `paths` on which a process of this user has a file, a folder or
+    /// its working directory open – a normal unmount fails there. One pass over the kernel's
+    /// process tables, never touching the (possibly unreachable) shares. Event-only handles
+    /// (Finder or fseventsd watching a folder) don't stop an unmount and don't count.
+    static func busy(_ paths: Set<String>) -> Set<String> {
+        let key = { (id: fsid_t) in UInt64(UInt32(bitPattern: id.val.0)) << 32 | UInt64(UInt32(bitPattern: id.val.1)) }
+        var byFsid: [UInt64: String] = [:]
+        for entry in readEntries() ?? [] where paths.contains(mountPath(entry)) {
+            byFsid[key(entry.f_fsid)] = mountPath(entry)
+        }
+        guard !byFsid.isEmpty else { return [] }
+        var found = Set<String>()
+        let note = { (id: fsid_t) in if let path = byFsid[key(id)] { found.insert(path) } }
+
+        let size = proc_listpids(UInt32(PROC_UID_ONLY), getuid(), nil, 0)
+        guard size > 0 else { return [] }
+        var pids = [pid_t](repeating: 0, count: Int(size) / MemoryLayout<pid_t>.stride + 32)
+        let used = proc_listpids(UInt32(PROC_UID_ONLY), getuid(), &pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
+        for pid in pids.prefix(max(Int(used), 0) / MemoryLayout<pid_t>.stride) where pid > 0 {
+            var dirs = proc_vnodepathinfo()
+            if proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &dirs, Int32(MemoryLayout<proc_vnodepathinfo>.size)) > 0 {
+                note(dirs.pvi_cdir.vip_vi.vi_fsid)
+            }
+            let fdSize = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+            guard fdSize > 0 else { continue }
+            var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(fdSize) / MemoryLayout<proc_fdinfo>.stride + 16)
+            let fdUsed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, Int32(fds.count * MemoryLayout<proc_fdinfo>.stride))
+            for fd in fds.prefix(max(Int(fdUsed), 0) / MemoryLayout<proc_fdinfo>.stride) where fd.proc_fdtype == PROX_FDTYPE_VNODE {
+                var info = vnode_fdinfo()
+                guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDVNODEINFO, &info, Int32(MemoryLayout<vnode_fdinfo>.size)) > 0,
+                      info.pfi.fi_openflags & UInt32(O_EVTONLY) == 0 else { continue }
+                note(info.pvi.vi_fsid)
+            }
+        }
+        return found
     }
 
     private static func mountPath(_ entry: statfs) -> String {

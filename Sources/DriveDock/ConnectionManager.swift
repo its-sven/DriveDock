@@ -52,6 +52,7 @@ final class ConnectionManager: ObservableObject {
     /// asking the keychain – which can be blocked by a pending keychain prompt.
     @Published private(set) var storedPasswords: Set<UUID> = []
     private static let storedPasswordsKey = "profilesWithPassword"
+    private static let hiddenForeignKey = "oldMountFolderHasHiddenFiles"
     /// Wrong credentials: no automatic retries, so Windows/AD accounts don't get locked out.
     private var authBlocked: Set<UUID> = []
     private var inFlight: Set<UUID> = []
@@ -241,6 +242,25 @@ final class ConnectionManager: ObservableObject {
             mountBase = old
             return done()
         }
+        // Files inside a share folder only show while the share is disconnected. Once found, a
+        // relaunch with shares mounted doesn't cut them all again – a launch with nothing mounted
+        // (login) checks completely.
+        if mountedPaths.isEmpty {
+            UserDefaults.standard.removeObject(forKey: Self.hiddenForeignKey)
+        } else if UserDefaults.standard.bool(forKey: Self.hiddenForeignKey) {
+            ActivityLog.write("Mount folder not moved: \(old.path) had files that aren't DriveDock's below the shares – nothing disconnected, the next login checks again")
+            mountBase = old
+            return done()
+        }
+        // Open files stop it as well: otherwise every launch would disconnect all other shares
+        // only to give up at the busy one.
+        let busy = MountTable.busy(Set(mountedPaths))
+        guard busy.isEmpty else {
+            let names = busy.sorted().prefix(3).map { ($0 as NSString).lastPathComponent }.joined(separator: ", ") + (busy.count > 3 ? " …" : "")
+            ActivityLog.write("Mount folder not moved: files are open on \(busy.count) share(s) (\(names)) – nothing disconnected, the next launch tries again")
+            mountBase = old
+            return done()
+        }
         ActivityLog.write("Moving the mount folder out of the home folder to \(location.real.path)"
             + (mounted.isEmpty ? "" : " – disconnecting \(mounted.count) share(s) first"))
         unmountAll(mounted) { [weak self] errors in
@@ -254,6 +274,7 @@ final class ConnectionManager: ObservableObject {
             }
             let foreign = MountLocation.foreignItems(in: old)
             guard foreign.isEmpty else {
+                UserDefaults.standard.set(true, forKey: Self.hiddenForeignKey)
                 let names = foreign.prefix(3).joined(separator: ", ") + (foreign.count > 3 ? " …" : "")
                 ActivityLog.write("Mount folder not moved: \(old.path) contains files that aren't DriveDock's (\(names)) – move them elsewhere, the next launch tries again")
                 mountBase = old
