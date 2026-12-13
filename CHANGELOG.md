@@ -6,8 +6,41 @@ versions follow [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **No more repeated logins with a rejected password** while the shares of a *Connect All
+  Shares* server are still connected: after a password change on the server, the regular look
+  for new shares logged in with the old password every 20 seconds – the account lockout
+  DriveDock is meant to prevent. Selecting such a server in the settings no longer tries either.
+- Saving a server no longer reconnects it when you had disconnected it, and changing only its
+  color, name or shares no longer logs in again. A rejected login is only retried once the login
+  data or the password changed.
+- The switch of a server without *Connect Automatically* stays on while it connects and while
+  any of its shares is mounted – so it can disconnect a server where some shares failed. After a
+  relaunch such a server with *Connect All Shares* looks its shares up again instead of showing
+  *Not connected* while they are mounted.
+- Removing or renaming a server also removes its old folder: Finder's `.DS_Store` kept it there.
+- A manual Connect that had to wait for a running attempt may ask the keychain again.
+- Moving the old mount folder: open files on a share stop the move before anything is
+  disconnected (before, all other shares were disconnected first, on every launch). Files of the
+  user hidden below a mounted share cost at most one disconnect. A link to the real folder
+  through another path (`/System/Volumes/Data/…`) counts as correct.
+- Return in the search window only opens a hit of the current results, not one left from the
+  query before the last keystroke.
+- "No Server Selected" was not translated into German (the localization check now also finds
+  texts on the line after the view).
+- *Location in Finder* in the server settings shows `~/Netzlaufwerke/…` instead of the real
+  folder.
 - Shares with a name too long for the column of the server's list are no longer missing when a word
   in the name starts like a share type (e.g. "Diskstation") or a space falls on the column boundary.
+
+### Added
+- **Try Again** in the server settings while a server has a problem – after a rejected login or
+  a keychain that didn't release the password, and to skip the wait for a server that was gone.
+- A clear message when macOS doesn't allow DriveDock to access the local network, instead of
+  *Server not reachable*.
+- Addresses like `smb://user@server/Share` or `\\server\Share` pasted into the server field are
+  split into protocol, server, port, user and share.
+- On the first launch (no servers yet) the server window opens.
+- Removing a server whose share stays busy logs that once, not on every pass.
 
 ## [0.7.0] – 2026-12-06
 

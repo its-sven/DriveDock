@@ -420,6 +420,10 @@ final class ConnectionManager: ObservableObject {
             let mountedCount = wanted.filter { MountTable.isMounted(mountPoint(for: c, share: $0), in: mounted) }.count
 
             if !wanted.isEmpty, mountedCount == wanted.count {
+                // A rejected login stays rejected until the user connects again or changes the
+                // login – also while the shares keep working over their existing sessions.
+                // (The rediscovery below would otherwise log in again on every pass.)
+                if authBlocked.contains(c.id) { continue }
                 if serverDown.contains(c.id) {
                     if mayRetry(c.id) { connect(c, manual: false) }
                     continue
@@ -436,6 +440,12 @@ final class ConnectionManager: ObservableObject {
                 continue
             }
             guard c.autoConnect else {
+                // After a relaunch a connected "all shares" profile only knows its shares once
+                // it has looked them up again – until then it would count as not connected.
+                if c.mountsAll, needsDiscovery(c), mayRetry(c.id), !mountsInside(c, mounted: mounted).isEmpty {
+                    connect(c, manual: false)
+                    continue
+                }
                 // Manual profiles keep what the last manual connect reported (error, password
                 // missing, unreachable …); only plain states are updated here.
                 if mountedCount > 0 {
@@ -458,15 +468,22 @@ final class ConnectionManager: ObservableObject {
         let orphans = mounted
             .filter { $0.hasPrefix(root) && !owned.contains(where: $0.hasPrefix) && !unmounting.contains($0) }
             .map { URL(fileURLWithPath: $0, isDirectory: true) }
+        // A share that stays busy is tried again on every pass – logged only once.
+        let paths = Set(orphans.map(\.path))
+        if paths != loggedOrphans {
+            loggedOrphans = paths
+            if !orphans.isEmpty { ActivityLog.write("Unmounting \(orphans.count) share(s) that belong to no server anymore") }
+        }
         guard !orphans.isEmpty else { return }
-        ActivityLog.write("Unmounting \(orphans.count) share(s) that belong to no server anymore")
         unmount(orphans) { _ in
             for folder in Set(orphans.map { $0.deletingLastPathComponent() }) where folder.path + "/" != root {
-                unlink(folder.appendingPathComponent("Icon\r").path)
+                MountLocation.removeLeftovers(in: folder)
                 Mounter.removeIfEmpty(folder)
             }
         }
     }
+
+    private var loggedOrphans: Set<String> = []
 
     /// Publishes only real changes: every assignment to a @Published property re-renders
     /// all open views, and the reconcile timer would otherwise do that every 20 seconds.
@@ -586,10 +603,16 @@ final class ConnectionManager: ObservableObject {
         FinderSidebar.perform {
             FinderSidebar.remove(folder)
             FinderSidebar.forget(id)
+            // Finder's .DS_Store would keep the folders from being removed. Share folders that
+            // are still mounted are left alone: their .DS_Store is the server's.
+            let mounted = MountTable.mountPoints()
             if let items = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
-                items.forEach(Mounter.removeIfEmpty)
+                for item in items where !MountTable.isMounted(item, in: mounted) {
+                    MountLocation.removeLeftovers(in: item)
+                    Mounter.removeIfEmpty(item)
+                }
             }
-            unlink(folder.appendingPathComponent("Icon\r").path)
+            MountLocation.removeLeftovers(in: folder)
             Mounter.removeIfEmpty(folder)
         }
     }
@@ -607,8 +630,16 @@ final class ConnectionManager: ObservableObject {
         status[c.id] ?? .disconnected
     }
 
+    static var localNetworkHint: String {
+        tr("DriveDock may not access the local network – allow it in System Settings › Privacy & Security › Local Network")
+    }
+
+    /// The switch and the Connect/Disconnect button. A profile without automatic connect counts
+    /// as on while it connects or has any share mounted – also when some shares failed, so the
+    /// switch can disconnect what is there.
     func isKeptConnected(_ c: Connection) -> Bool {
-        !paused.contains(c.id) && (c.autoConnect || status(of: c) == .connected)
+        guard !paused.contains(c.id) else { return false }
+        return c.autoConnect || status(of: c) == .connecting || !mountsInside(c, mounted: mountedPaths).isEmpty
     }
 
     private func bumpGeneration(_ id: UUID) {
@@ -666,14 +697,15 @@ final class ConnectionManager: ObservableObject {
                 case .unavailable:
                     // Like a failed login: no automatic retries until the user connects again.
                     authBlocked.insert(c.id)
-                    setStatus(.error(tr("The keychain didn't release the password – click Connect to try again")), for: c.id)
+                    setStatus(.error(tr("The keychain didn't release the password – try again to be asked once more")), for: c.id)
                     return finishConnect(c, attempt: attempt, mounted: [])
                 }
             }
-            guard let host = await Reachability.firstReachable(hosts: c.allHosts, port: c.effectivePort) else {
+            let reach = await Reachability.firstReachable(hosts: c.allHosts, port: c.effectivePort)
+            guard case .host(let host) = reach else {
                 if isCurrent(c.id, attempt: attempt) {
                     serverDown.insert(c.id)
-                    setStatus(.unreachable, for: c.id)
+                    setStatus(reach == .localNetworkDenied ? .error(Self.localNetworkHint) : .unreachable, for: c.id)
                     noteFailure(c.id)
                 }
                 return finishConnect(c, attempt: attempt, mounted: [])
@@ -706,6 +738,9 @@ final class ConnectionManager: ObservableObject {
                         // until VPN or SSO renews it). No lockout risk – keep retrying, slower.
                         setStatus(.error(tr("The domain login (Kerberos) was refused – DriveDock keeps trying")), for: c.id)
                         noteFailure(c.id)
+                        // Shares that are still mounted keep working: ask the server again at the
+                        // next regular rediscovery, not at the backoff pace.
+                        if discovered[c.id] != nil { discoveredAt[c.id] = Date() }
                     }
                     return finishConnect(c, attempt: attempt, mounted: [])
                 } catch {
@@ -868,9 +903,12 @@ final class ConnectionManager: ObservableObject {
             if outdated, !connections.contains(where: { $0.id == c.id }) {
                 removeFinderEntry(c)
             }
-            if pendingConnect.remove(c.id) != nil || outdated,
+            // Only manual requests wait in pendingConnect: run them as manual again (keychain
+            // prompt allowed, "Connecting" shown).
+            let requested = pendingConnect.remove(c.id) != nil
+            if requested || outdated,
                let current = connections.first(where: { $0.id == c.id }), !paused.contains(c.id) {
-                connect(current, manual: false)
+                connect(current, manual: requested)
             }
         }
         if outdated, !mounted.isEmpty {
@@ -978,13 +1016,18 @@ final class ConnectionManager: ObservableObject {
         var c = connection
         c.name = uniqueName(c.name.trimmingCharacters(in: .whitespaces), excluding: c.id)
         c.shares = c.shares.map(Connection.normalizedShare).filter { !$0.isEmpty }
-        noteSuccess(c.id)
-        authBlocked.remove(c.id)
-        paused.remove(c.id)
-        serverDown.remove(c.id)
-        setStatus(nil, for: c.id)
-
         let old = connections.first { $0.id == c.id }
+        noteSuccess(c.id)
+        serverDown.remove(c.id)
+        // A changed login may work now. Anything else keeps a rejected login blocked – no new
+        // attempt with the same password – and a disconnected profile disconnected.
+        if old.map({ c.loginDiffers(from: $0) }) ?? true || !(password ?? "").isEmpty {
+            authBlocked.remove(c.id)
+        }
+        if !paused.contains(c.id), !authBlocked.contains(c.id), status(of: c) != .connected {
+            setStatus(nil, for: c.id)
+        }
+
         if let index = connections.firstIndex(where: { $0.id == c.id }) {
             connections[index] = c
         } else {
@@ -1023,11 +1066,13 @@ final class ConnectionManager: ObservableObject {
         comparable.excludedShares = c.excludedShares
         comparable.autoConnect = c.autoConnect
         comparable.color = c.color
-        let loginChanged = comparable != c || passwordChanged
+        let remountNeeded = comparable != c || passwordChanged
 
-        guard loginChanged else {
+        guard remountNeeded else {
             pruneMounts(of: c, mounted: MountTable.mountPoints())
-            if c.autoConnect { connect(c) } else { reconcile() }
+            // Not connect(): that is a login of its own and would reconnect a profile the user
+            // disconnected. The reconcile mounts newly selected shares (the backoff was reset).
+            reconcile()
             return
         }
 
@@ -1043,7 +1088,11 @@ final class ConnectionManager: ObservableObject {
                 removeFinderEntry(old)
                 prepareFinderEntry(current, addToSidebar: true)
             }
-            if current.autoConnect { connect(current) } else { reconcile() }
+            if current.autoConnect, !paused.contains(current.id), !authBlocked.contains(current.id) {
+                connect(current)
+            } else {
+                reconcile()
+            }
         }
     }
 

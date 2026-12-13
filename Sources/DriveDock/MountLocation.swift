@@ -126,7 +126,13 @@ struct MountLocation: Sendable {
 
     /// Files DriveDock itself leaves in its folders: Finder's view settings and the profile
     /// folder icon.
-    private static let leftovers: Set<String> = [".DS_Store", "Icon\r", ".localized"]
+    static let leftovers: Set<String> = [".DS_Store", "Icon\r", ".localized"]
+
+    /// Deletes those files in a local folder, so rmdir() can remove it. Never for a mounted
+    /// share: there they belong to the server.
+    static func removeLeftovers(in folder: URL) {
+        leftovers.forEach { unlink(folder.appendingPathComponent($0).path) }
+    }
 
     /// What in an old mount folder (nothing mounted anymore) is not DriveDock's own: anything
     /// but profile folders, the empty share folders in them and the leftover files above.
@@ -161,21 +167,18 @@ struct MountLocation: Sendable {
     func replaceOldFolder() throws {
         let fm = FileManager.default
         func entries(_ url: URL) -> [String] { (try? fm.contentsOfDirectory(atPath: url.path)) ?? [] }
-        func removeLeftovers(in url: URL) {
-            Self.leftovers.forEach { unlink(url.appendingPathComponent($0).path) }
-        }
         let old = visible
         for profile in entries(old) where !Self.leftovers.contains(profile) {
             let profileURL = old.appendingPathComponent(profile, isDirectory: true)
             for share in entries(profileURL) where !Self.leftovers.contains(share) {
                 let shareURL = profileURL.appendingPathComponent(share, isDirectory: true)
-                removeLeftovers(in: shareURL)
+                Self.removeLeftovers(in: shareURL)
                 rmdir(shareURL.path)
             }
-            removeLeftovers(in: profileURL)
+            Self.removeLeftovers(in: profileURL)
             rmdir(profileURL.path)
         }
-        removeLeftovers(in: old)
+        Self.removeLeftovers(in: old)
         guard rmdir(old.path) == 0 else {
             throw Problem(message: "\(old.path) could not be removed: \(String(cString: strerror(errno)))")
         }

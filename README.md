@@ -113,12 +113,12 @@ make install   # builds, copies to ~/Applications and launches
 ## Usage
 
 1. Click the drive icon in the menu bar → **Manage Servers …**.
-2. Click **+** and enter the server (`fileserver.example.com` or an IP) and the login. For SMB, load the shares with ↻ and pick the ones you want — or switch on **Connect All Shares**.
+2. Click **+** and enter the server (`fileserver.example.com` or an IP) and the login. An address like `smb://user@server/Share` (as in Finder's *Connect to Server*) or `\\server\Share` can be pasted into the server field as well; DriveDock splits it up. For SMB, load the shares with ↻ and pick the ones you want — or switch on **Connect All Shares**.
 3. Save with **⌘S**. The shares are mounted and the profile shows up in the Finder sidebar.
 
 For a second account on the same server, use **Duplicate** and change the user. Each profile can get its own color.
 
-The menu bar popover shows every profile with its status. The switch keeps a profile connected or disconnects it on purpose (it then stays disconnected until you switch it on again). Click a share chip to open it in Finder.
+The menu bar popover shows every profile with its status. The switch keeps a profile connected or disconnects it on purpose. A disconnected profile stays disconnected – also when you edit it – until you switch it on again or DriveDock restarts (e.g. at the next login). Click a share chip to open it in Finder.
 
 ### Login modes
 
@@ -178,7 +178,9 @@ The shares are mounted in `/Users/Shared/DriveDock/<user>/Network Drives` (a fol
 
 **"No access" on a share.** The login works, but the server doesn't allow this account to open that share. Ask your admin or deselect the share.
 
-**"Login failed".** Wrong user, domain or password. DriveDock stops retrying until you change the credentials or connect manually, so your account doesn't get locked.
+**"Login failed".** Wrong user, domain or password. DriveDock stops retrying until you change the credentials or click **Try Again**, so your account doesn't get locked – also when the password was changed on the server while the shares are still connected.
+
+**"DriveDock may not access the local network".** You declined macOS's question whether DriveDock may find devices on your local network. Allow it in **System Settings → Privacy & Security → Local Network**.
 
 **Logged in as the wrong user.** On a domain-joined Mac, set **Connect via** to *IP address*. Check who is logged in with `mount | grep smbfs`; the user is shown in front of the server.
 

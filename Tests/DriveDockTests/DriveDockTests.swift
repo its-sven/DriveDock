@@ -323,9 +323,9 @@ struct ConnectionHandlingTests {
         let port = Int(UInt16(bigEndian: address.sin_port))
 
         let start = Date()
-        #expect(await Reachability.firstReachable(hosts: ["127.0.0.1", "nothing-here.invalid"], port: port) == "127.0.0.1")
+        #expect(await Reachability.firstReachable(hosts: ["127.0.0.1", "nothing-here.invalid"], port: port) == .host("127.0.0.1"))
         #expect(Date().timeIntervalSince(start) < 2)
-        #expect(await Reachability.firstReachable(hosts: ["nothing-here.invalid", "127.0.0.1"], port: port) == "127.0.0.1")
+        #expect(await Reachability.firstReachable(hosts: ["nothing-here.invalid", "127.0.0.1"], port: port) == .host("127.0.0.1"))
     }
 }
 
@@ -520,5 +520,69 @@ struct MountLocationTests {
         let table: Set<String> = [real.path]
         #expect(MountTable.isMounted(real, in: table))
         #expect(!MountTable.isMounted(URL(fileURLWithPath: "/Users/a/Netzlaufwerke/srvfs1 - Sven/Marketing"), in: table))
+    }
+}
+
+@Suite("Pasted server addresses")
+struct PastedAddressTests {
+    @Test func finderAddressWithUserPortAndShare() {
+        let a = Connection.parseAddress("smb://CORP;anna@files.example.com:4450/Projects/2024")
+        #expect(a == Connection.PastedAddress(kind: .smb, host: "files.example.com", port: 4450,
+                                              username: "anna", domain: "CORP", path: "Projects/2024"))
+    }
+
+    @Test func windowsPathAndPercentEncoding() {
+        #expect(Connection.parseAddress(#"\\fileserver\Data\Team"#)
+                == Connection.PastedAddress(kind: .smb, host: "fileserver", path: "Data/Team"))
+        #expect(Connection.parseAddress("smb://nas/My%20Share")?.path == "My Share")
+    }
+
+    @Test func webDAVAndPasswordIsDropped() {
+        let a = Connection.parseAddress("https://bob:secret@cloud.example.com/remote.php/dav/")
+        #expect(a?.kind == .webdavs)
+        #expect(a?.username == "bob")
+        #expect(a?.host == "cloud.example.com")
+        #expect(a?.path == "remote.php/dav")
+    }
+
+    @Test func plainNamesAreLeftAlone() {
+        #expect(Connection.parseAddress("fileserver.local") == nil)
+        #expect(Connection.parseAddress("192.168.1.10") == nil)
+        #expect(Connection.parseAddress("ftp://server") == nil)
+        #expect(Connection.parseAddress("smb://") == nil)
+    }
+}
+
+@Suite("Saving and switches")
+@MainActor
+struct SavingAndSwitchTests {
+    @Test func onlyLoginFieldsCountAsLoginChange() {
+        let a = Connection(name: "Files", host: "files", shares: ["Data"], username: "anna")
+        var b = a
+        b.color = .green
+        b.shares = ["Other"]
+        b.name = "Renamed"
+        #expect(!b.loginDiffers(from: a))
+        b.username = "bob"
+        #expect(b.loginDiffers(from: a))
+        var c = a
+        c.alternateHosts = ["vpn.files"]
+        #expect(c.loginDiffers(from: a))
+    }
+
+    /// A profile without automatic connect: the switch follows what is mounted, also when only
+    /// some shares are (it must be able to disconnect them).
+    @Test func manualProfileSwitchFollowsMounts() {
+        var manual = Connection(name: "Manual", host: "files", shares: ["A", "B"], username: "anna")
+        manual.autoConnect = false
+        var idle = Connection(name: "Idle", host: "files", shares: ["A"], username: "anna")
+        idle.autoConnect = false
+        let auto = Connection(name: "Auto", host: "files", shares: ["A"], username: "anna")
+        let manager = ConnectionManager(demo: [manual, idle, auto],
+                                        status: [manual.id: .partial(mounted: 1, total: 2, detail: "")],
+                                        discovered: [:], denied: [:], mountedShares: [manual.id: ["A"]])
+        #expect(manager.isKeptConnected(manual))
+        #expect(!manager.isKeptConnected(idle))
+        #expect(manager.isKeptConnected(auto))
     }
 }
