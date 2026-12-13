@@ -61,6 +61,7 @@
 "Disconnecting failed: %@" = "Trennen fehlgeschlagen: %@";
 "Domain" = "Domäne";
 "Domain Login" = "Domänen-Login";
+"DriveDock may not access the local network – allow it in System Settings › Privacy & Security › Local Network" = "DriveDock darf nicht auf das lokale Netzwerk zugreifen – erlaube es in Systemeinstellungen › Datenschutz & Sicherheit › Lokales Netzwerk";
 "Duplicate" = "Duplizieren";
 "Duplicate server – e.g. for another user" = "Server duplizieren – z. B. für einen weiteren Benutzer";
 "e.g. Data/Projects" = "z. B. Daten/Projekte";
@@ -103,6 +104,7 @@
 "No answer from the server" = "Keine Antwort vom Server";
 "No password saved" = "Kein Passwort hinterlegt";
 "No search on the server for: %@" = "Keine Suche auf dem Server für: %@";
+"No Server Selected" = "Kein Server ausgewählt";
 "No servers yet" = "Noch keine Server";
 "No share connected" = "Keine Freigabe verbunden";
 "No shares connected" = "Keine Freigaben verbunden";
@@ -157,7 +159,7 @@
 "So your drives are there right after startup" = "Damit deine Laufwerke nach dem Hochfahren sofort da sind";
 "Startup" = "Start";
 "Teal" = "Türkis";
-"The keychain didn't release the password – click Connect to try again" = "Der Schlüsselbund hat das Passwort nicht freigegeben – zum erneuten Versuch auf Verbinden klicken";
+"The keychain didn't release the password – try again to be asked once more" = "Der Schlüsselbund hat das Passwort nicht freigegeben – versuche es erneut, um noch einmal gefragt zu werden";
 "The server didn't answer" = "Der Server hat nicht geantwortet";
 "The server's share list could not be read" = "Die Freigabeliste des Servers konnte nicht gelesen werden";
 "The domain login (Kerberos) was refused – DriveDock keeps trying" = "Der Domänen-Login (Kerberos) wurde abgelehnt – DriveDock versucht es weiter";
@@ -166,6 +168,7 @@
 "The server lists these shares, but this user may not open them." = "Diese Freigaben listet der Server, der Benutzer darf sie aber nicht öffnen.";
 "The server offers no shares" = "Der Server bietet keine Freigaben an";
 "The shares appear in Finder in the folder “%@”, which has its own entry in the sidebar." = "Die Freigaben erscheinen im Finder im Ordner „%@“, der einen eigenen Eintrag in der Seitenleiste hat.";
+"Try Again" = "Erneut versuchen";
 "Type at least two letters. Several words must all appear in the name." = "Mindestens zwei Buchstaben eingeben. Mehrere Wörter müssen alle im Namen vorkommen.";
 "User" = "Benutzer";
 "User & Password" = "Benutzer & Passwort";

@@ -57,6 +57,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.serverWindow = serverWindow
         self.searchWindow = searchWindow
         menuBar = MenuBarController(manager: manager, openSearch: { searchWindow.show() }) { serverWindow.show() }
+        // Nothing set up yet (first launch): without a window only the menu bar icon would show
+        // that DriveDock runs – easy to miss in a full menu bar.
+        if manager.connections.isEmpty { serverWindow.show() }
     }
 
     /// Opening DriveDock again (Finder, Spotlight, Dock) while it runs shows the server window.

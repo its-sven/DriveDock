@@ -18,6 +18,9 @@ final class SearchModel: ObservableObject {
     @Published var scopeID: String? { didSet { if scopeID != oldValue, !adjustingScope { scopeChanged() } } }
     @Published var includeContent = false { didSet { if includeContent != oldValue { schedule(delay: .zero) } } }
     @Published private(set) var hits: [NetworkSearch.Hit] = []
+    /// Whether `hits` answer the text as it is now – not the text before the last keystroke.
+    var hitsAreCurrent: Bool { hitsGeneration == generation }
+    private var hitsGeneration = -1
     @Published private(set) var phase: Phase = .idle
     /// Shares whose server offers no search (see NetworkSearch.ServerSearch).
     @Published private(set) var withoutServerSearch: [SearchScope] = []
@@ -133,6 +136,7 @@ final class SearchModel: ObservableObject {
             if request.generation == generation {
                 if let found {
                     hits = found.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                    hitsGeneration = request.generation
                     phase = .done(count: found.count, limited: found.count >= NetworkSearch.maxResults)
                     let ms = Int((ContinuousClock.now - started) / .milliseconds(1))
                     ActivityLog.write("Search: \(found.count) hits for “\(request.text)” in \(request.scopes.count) share(s), \(ms) ms")
@@ -293,7 +297,9 @@ struct SearchView: View {
                 TextField("Search network drives", text: $model.text)
                     .textFieldStyle(.plain)
                     .focused($fieldFocused)
-                    .onSubmit { if let first = sortedHits.first { model.open(first) } }
+                    // Return opens the first hit – only of the current results, never one left
+                    // from the query before the last keystroke.
+                    .onSubmit { if model.hitsAreCurrent, let first = sortedHits.first { model.open(first) } }
                 if !model.text.isEmpty {
                     Button {
                         model.text = ""

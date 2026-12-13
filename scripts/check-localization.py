@@ -47,19 +47,23 @@ def unescape(literal: str) -> str:
 def keys_in_code():
     keys, problems = {}, []
     for path in sorted(SOURCES.rglob("*.swift")):
-        for lineno, line in enumerate(path.read_text().splitlines(), 1):
-            if line.strip().startswith("//"):
+        # The whole file at once: the literal may be on the line after the initializer, e.g.
+        # ContentUnavailableView(\n "No Server Selected", …).
+        text = path.read_text()
+        lines = text.splitlines()
+        matches = sorted((m for pattern in PATTERNS for m in pattern.finditer(text)), key=lambda m: m.start())
+        for match in matches:
+            lineno = text.count("\n", 0, match.start()) + 1
+            if lines[lineno - 1].strip().startswith("//"):
                 continue
-            for pattern in PATTERNS:
-                for match in pattern.finditer(line):
-                    literal = match.group(1)
-                    where = f"{path.relative_to(ROOT)}:{lineno}"
-                    if "\\(" in literal:
-                        problems.append(f"{where}: interpolated literal can't be localized: \"{literal}\"")
-                        continue
-                    key = unescape(literal)
-                    if key and key not in UNTRANSLATED:
-                        keys.setdefault(key, where)
+            literal = match.group(1)
+            where = f"{path.relative_to(ROOT)}:{lineno}"
+            if "\\(" in literal:
+                problems.append(f"{where}: interpolated literal can't be localized: \"{literal}\"")
+                continue
+            key = unescape(literal)
+            if key and key not in UNTRANSLATED:
+                keys.setdefault(key, where)
     return keys, problems
 
 

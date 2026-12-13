@@ -263,7 +263,7 @@ struct ServerEditor: View {
     private var isValid: Bool {
         let c = edited
         return !c.name.isEmpty
-            && !c.host.isEmpty
+            && !c.host.isEmpty && !c.host.contains("/") && !c.host.contains("\\")
             && (c.mountsAll || !c.shares.isEmpty || c.kind != .smb)   // WebDAV without a path = server root
             && (!c.needsPassword || (!c.username.isEmpty && (hasStoredPassword || !s.password.isEmpty)))
     }
@@ -311,7 +311,9 @@ struct ServerEditor: View {
             if s.available.isEmpty, let cached = manager.discovered[original.id] {
                 s.available = cached
             }
-            if s.available.isEmpty, !isNew, canLoadShares { loadShares() }
+            // Not with a password the server just rejected: every selection would cost a
+            // failed login (account lockout).
+            if s.available.isEmpty, !isNew, canLoadShares, manager.status(of: original) != .authFailed { loadShares() }
         }
     }
 
@@ -346,6 +348,13 @@ struct ServerEditor: View {
                         .help("Duplicate server – e.g. for another user")
                     }
                     let connected = manager.isKeptConnected(original)
+                    // Automatic retries stop after a rejected login and slow down for a server
+                    // that is gone; this tries again right away.
+                    if connected, status.isProblem || status == .unreachable {
+                        Button("Try Again") { manager.connect(original) }
+                            .buttonStyle(.glass)
+                            .controlSize(.large)
+                    }
                     Button(connected ? tr("Disconnect") : tr("Connect")) {
                         connected ? manager.disconnect(original) : manager.connect(original)
                     }
@@ -363,6 +372,11 @@ struct ServerEditor: View {
                 ForEach(ServiceKind.allCases) { Text($0.label).tag($0) }
             }
             TextField("Server", text: $s.draft.host, prompt: Text("fileserver.example.com or 192.168.1.10"))
+                .onChange(of: s.draft.host) { old, new in
+                    // Pasted at once (not typed letter by letter, which would split it too early).
+                    if new.count - old.count > 1 { takeAddress(new) }
+                }
+                .onSubmit { takeAddress(s.draft.host) }
             TextField("Other Addresses", text: $s.alternateHosts, prompt: Text("optional, e.g. the address over VPN"))
             TextField("Port", text: $s.portText, prompt: Text(tr("Default (%lld)", s.draft.kind.defaultPort)))
             if s.draft.kind == .smb, s.draft.authMode == .password {
@@ -574,7 +588,7 @@ struct ServerEditor: View {
                     Button {
                         manager.openInFinder(original)
                     } label: {
-                        Label(manager.profileFolder(for: original).path(percentEncoded: false)
+                        Label(manager.visiblePath(manager.profileFolder(for: original))
                                 .replacingOccurrences(of: NSHomeDirectory(), with: "~"),
                               systemImage: "folder")
                     }
@@ -600,6 +614,18 @@ struct ServerEditor: View {
         s.portText = original.port.map(String.init) ?? ""
     }
 
+    /// Finder's "smb://server/Share" or Windows' "\\server\Share" in the server field: split
+    /// into protocol, server, port, user and share.
+    private func takeAddress(_ text: String) {
+        guard let address = Connection.parseAddress(text) else { return }
+        s.draft.kind = address.kind
+        s.draft.host = address.host
+        if let port = address.port { s.portText = String(port) }
+        if let user = address.username { s.draft.username = user }
+        if let domain = address.domain { s.draft.domain = domain }
+        if let path = address.path, !s.draft.shares.contains(path) { s.draft.shares.append(path) }
+    }
+
     private func checkReachability() {
         let c = edited
         s.checking = true
@@ -607,8 +633,12 @@ struct ServerEditor: View {
         Task {
             var lines: [String] = []
             for host in c.allHosts {
-                let ok = await Reachability.check(host: host, port: c.effectivePort)
-                lines.append("\(ok ? "✓" : "✗") \(host)")
+                let answer = await Reachability.check(host: host, port: c.effectivePort)
+                if answer == .localNetworkDenied {
+                    lines = [ConnectionManager.localNetworkHint]
+                    break
+                }
+                lines.append("\(answer == .reachable ? "✓" : "✗") \(host)")
             }
             s.reachability = lines.joined(separator: "  ")
             s.checking = false
@@ -627,8 +657,9 @@ struct ServerEditor: View {
             if password == nil, case .found(let saved) = await Blocking.run({ Keychain.password(for: id) }) {
                 password = saved
             }
-            guard let host = await Reachability.firstReachable(hosts: c.allHosts, port: c.effectivePort) else {
-                s.sharesError = tr("Server not reachable")
+            let reach = await Reachability.firstReachable(hosts: c.allHosts, port: c.effectivePort)
+            guard case .host(let host) = reach else {
+                s.sharesError = reach == .localNetworkDenied ? ConnectionManager.localNetworkHint : tr("Server not reachable")
                 return
             }
             do {

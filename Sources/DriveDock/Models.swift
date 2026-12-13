@@ -235,6 +235,69 @@ struct Connection: Codable, Identifiable, Hashable {
     static func normalizedShare(_ s: String) -> String {
         s.trimmingCharacters(in: CharacterSet(charactersIn: "/\\ "))
     }
+
+    /// Whether anything the login depends on differs: server, account, how to connect. (The
+    /// password is stored separately.)
+    func loginDiffers(from other: Connection) -> Bool {
+        kind != other.kind || allHosts != other.allHosts || port != other.port || domain != other.domain
+            || username != other.username || authMode != other.authMode || addressMode != other.addressMode
+    }
+
+    struct PastedAddress: Equatable {
+        var kind: ServiceKind
+        var host: String
+        var port: Int?
+        var username: String?
+        var domain: String?
+        /// Share (SMB, optionally with subfolder) or WebDAV path.
+        var path: String?
+    }
+
+    /// Splits what people paste into the server field: Finder's "smb://user@server:445/Share/Folder",
+    /// Windows' "\\server\Share\Folder", "https://server/dav". nil for a plain server name or
+    /// address. A password in the address is dropped – it belongs in the keychain.
+    static func parseAddress(_ text: String) -> PastedAddress? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("\\\\") || trimmed.hasPrefix("//") {
+            let parts = trimmed.split(whereSeparator: { $0 == "\\" || $0 == "/" }).map(String.init)
+            guard let host = parts.first else { return nil }
+            let path = parts.dropFirst().joined(separator: "/")
+            return PastedAddress(kind: .smb, host: host, path: path.isEmpty ? nil : path)
+        }
+        guard let separator = trimmed.range(of: "://") else { return nil }
+        let kind: ServiceKind
+        switch trimmed[..<separator.lowerBound].lowercased() {
+        case "smb", "cifs": kind = .smb
+        case "http", "webdav": kind = .webdav
+        case "https", "webdavs", "davs": kind = .webdavs
+        default: return nil
+        }
+        var rest = String(trimmed[separator.upperBound...])
+        var path: String?
+        if let slash = rest.firstIndex(of: "/") {
+            let raw = String(rest[rest.index(after: slash)...])
+            path = normalizedShare(raw.removingPercentEncoding ?? raw)
+            rest = String(rest[..<slash])
+        }
+        var address = PastedAddress(kind: kind, host: rest, path: path?.isEmpty == false ? path : nil)
+        if let at = rest.lastIndex(of: "@") {
+            let rawUser = String(rest[..<at])
+            var user = rawUser.removingPercentEncoding ?? rawUser
+            if let colon = user.firstIndex(of: ":") { user = String(user[..<colon]) }
+            if let split = user.firstIndex(where: { $0 == ";" || $0 == "\\" }) {
+                address.domain = String(user[..<split])
+                user = String(user[user.index(after: split)...])
+            }
+            address.username = user.isEmpty ? nil : user
+            rest = String(rest[rest.index(after: at)...])
+            address.host = rest
+        }
+        if let colon = rest.lastIndex(of: ":"), let port = Int(rest[rest.index(after: colon)...]) {
+            address.host = String(rest[..<colon])
+            address.port = port
+        }
+        return address.host.isEmpty ? nil : address
+    }
 }
 
 enum ConnectionStatus: Equatable {
