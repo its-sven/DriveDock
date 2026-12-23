@@ -61,7 +61,9 @@ enum DeveloperMode {
         window.autosavesFrame = false
         let show = value(after: "--show") ?? "servers"
         window.startOnGeneral = show == "general"
-        let menuBar = MenuBarController(manager: manager) { window.show() }
+        // With the search button, as in the real menu.
+        let search = SearchWindowController(manager: manager)
+        let menuBar = MenuBarController(manager: manager, openSearch: { search.show() }) { window.show() }
         LoginItem.demoValue = true
         NSApp.mainMenu = MainMenu.make()
         let capturing = value(after: "--capture")
