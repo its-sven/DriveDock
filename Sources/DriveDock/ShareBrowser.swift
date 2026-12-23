@@ -71,17 +71,16 @@ enum ShareBrowser {
         var shares: [Share] = []
         for line in lines[(headerIndex + 1)...] {
             let bytes = Array(line.utf8)
-            let name: String
-            let rest: String
+            var columns: (String, String)?
             if bytes.count > typeColumn, bytes[typeColumn - 1] == UInt8(ascii: " ") {
-                name = String(decoding: bytes[..<typeColumn], as: UTF8.self).trimmingCharacters(in: .whitespaces)
-                rest = String(decoding: bytes[typeColumn...], as: UTF8.self).trimmingCharacters(in: .whitespaces)
-            } else if let overflow = splitOverlongLine(line, types: types) {
-                // A name longer than the column pushes the type to the right.
-                (name, rest) = overflow
-            } else {
-                continue
+                let rest = String(decoding: bytes[typeColumn...], as: UTF8.self).trimmingCharacters(in: .whitespaces)
+                // A longer name may just happen to have a space there: only a type word counts.
+                if types.contains(String(rest.prefix { !$0.isWhitespace })) {
+                    columns = (String(decoding: bytes[..<typeColumn], as: UTF8.self).trimmingCharacters(in: .whitespaces), rest)
+                }
             }
+            // A name longer than the column pushes the type to the right.
+            guard let (name, rest) = columns ?? splitOverlongLine(line, types: types) else { continue }
             let type = rest.prefix { !$0.isWhitespace }
             guard !name.isEmpty, types.contains(String(type)), type == "Disk" else { continue }
             let comment = rest.dropFirst(type.count).trimmingCharacters(in: .whitespaces)
@@ -97,7 +96,8 @@ enum ShareBrowser {
     private static func splitOverlongLine(_ line: String, types: Set<String>) -> (String, String)? {
         let words = line.split(separator: " ", omittingEmptySubsequences: true)
         guard let index = words.firstIndex(where: { types.contains(String($0)) }), index > 0 else { return nil }
-        let nameEnd = line.range(of: " " + words[index])!.lowerBound
+        // The position of that very word – searching for its text would also hit "Diskstation".
+        let nameEnd = words[index].startIndex
         return (String(line[..<nameEnd]).trimmingCharacters(in: .whitespaces),
                 String(line[nameEnd...]).trimmingCharacters(in: .whitespaces))
     }

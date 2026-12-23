@@ -27,6 +27,19 @@ struct ShareListTests {
         line("C$", "Disk", "Default share"),
     ]).joined(separator: "\n")
 
+    /// Names longer than the column push the type to the right; neither a word that merely
+    /// starts like a type nor a space at the column boundary may drop the share.
+    @Test func longNamesKeepTheirShare() {
+        let prefixWord = "Backup of the Diskstation in the basement, second floor"
+        let spaceAtColumn = String(repeating: "x", count: 47) + " archive"
+        let listing = [Self.listing,
+                       Self.line(prefixWord, "Disk", "overflow"),
+                       Self.line(spaceAtColumn, "Disk")].joined(separator: "\n")
+        let names = ShareBrowser.parse(listing).map(\.name)
+        #expect(names.contains(prefixWord))
+        #expect(names.contains(spaceAtColumn))
+    }
+
     @Test func namesWithSpacesUmlautsAndTypeWords() {
         let names = ShareBrowser.parse(Self.listing).map(\.name)
         #expect(names.contains("USB Disk"))

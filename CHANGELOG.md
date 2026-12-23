@@ -5,6 +5,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- Shares with a name too long for the column of the server's list are no longer missing when a word
+  in the name starts like a share type (e.g. "Diskstation") or a space falls on the column boundary.
+
 ## [0.7.0] – 2026-12-06
 
 ### Added
