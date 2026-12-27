@@ -6,6 +6,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- Passwords with umlauts, ß, € or other non-ASCII characters work: they reached the server in a
+  different form than entered and were rejected as wrong.
 - Disconnecting a share whose server stopped answering no longer freezes the whole app (menu
   bar and windows) for minutes; after 20 seconds it reports that the server isn't responding.
 - **No more repeated logins with a rejected password** while the shares of a *Connect All

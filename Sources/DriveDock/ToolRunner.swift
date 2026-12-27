@@ -20,7 +20,9 @@ enum ToolRunner {
 
     static func runWithPassword(_ tool: String, _ args: [String], password: String, timeout: TimeInterval) -> Result {
         var env = ProcessInfo.processInfo.environment
-        env["DD_PW"] = password
+        // As hex: Foundation hands environment strings over decomposed (NFD), so an "ü" in a
+        // password would reach the server as two other characters and be rejected.
+        env["DD_PW_HEX"] = password.utf8.map { String(format: "%02x", $0) }.joined()
         env["DD_TIMEOUT"] = String(Int(timeout))
         let expectArgs = ["-f", scriptURL.path, "--", tool] + args
         // A little slack so expect reports its own timeout before we kill it.
@@ -107,7 +109,11 @@ enum ToolRunner {
         -nocase -re {password[^\n]*:[ \t]*$} {
             if {$sent} { catch {exec kill -9 [exp_pid]}; exit 77 }
             set sent 1
-            send -- "$env(DD_PW)\r"
+            # Byte for byte: converting to text would lose characters such as emoji in this old Tcl.
+            set encoding [fconfigure $spawn_id -encoding]
+            fconfigure $spawn_id -encoding binary
+            send -- "[binary format H* $env(DD_PW_HEX)]\r"
+            fconfigure $spawn_id -encoding $encoding
             exp_continue
         }
         eof { }
