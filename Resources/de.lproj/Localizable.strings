@@ -178,3 +178,5 @@
 "Yellow" = "Gelb";
 "– showing the first %lld, refine the search" = "– die ersten %lld werden angezeigt, bitte Suche verfeinern";
 "↩ Open · ⌘↩ Show in Finder" = "↩ Öffnen · ⌘↩ Im Finder zeigen";
+"Another network drive is mounted on this folder" = "Auf diesem Ordner liegt ein anderes Netzlaufwerk";
+"Login failed. Still connected because files are open: %@ – close them, DriveDock then disconnects" = "Anmeldung fehlgeschlagen. Noch verbunden, weil Dateien geöffnet sind: %@ – Dateien schließen, dann trennt DriveDock";

@@ -6,6 +6,13 @@ versions follow [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- When the server rejects a password, DriveDock disconnects that server's shares, so macOS
+  doesn't retry the old password for each of them (account lockout). Shares with open files stay
+  connected and are named; other servers and accounts are not touched.
+- Selected shares that were renamed or removed on the server no longer stay *Connected*; the
+  password is also checked every 15 minutes for servers with selected shares.
+- A network drive of another server or account mounted on one of DriveDock's folders is no
+  longer counted as connected, mounted over or disconnected.
 - Passwords with umlauts, ß, € or other non-ASCII characters work: they reached the server in a
   different form than entered and were rejected as wrong.
 - Disconnecting a share whose server stopped answering no longer freezes the whole app (menu

@@ -313,7 +313,7 @@ struct ServerEditor: View {
             }
             // Not with a password the server just rejected: every selection would cost a
             // failed login (account lockout).
-            if s.available.isEmpty, !isNew, canLoadShares, manager.status(of: original) != .authFailed { loadShares() }
+            if s.available.isEmpty, !isNew, canLoadShares, !manager.status(of: original).isLoginFailure { loadShares() }
         }
     }
 

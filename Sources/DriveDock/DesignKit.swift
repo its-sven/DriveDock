@@ -57,7 +57,7 @@ extension ConnectionStatus {
         case .partial(let mounted, let total, _): tr("%lld of %lld connected", mounted, total)
         case .unreachable: tr("Not reachable")
         case .needsPassword: tr("Password missing")
-        case .authFailed: tr("Login failed")
+        case .authFailed, .authFailedInUse: tr("Login failed")
         case .error: tr("Error")
         }
     }

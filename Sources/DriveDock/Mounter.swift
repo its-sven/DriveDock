@@ -271,6 +271,18 @@ enum MountTable {
 
     private static let lastKnown = LockedValue<Set<String>>([])
 
+    /// Mount point → what is mounted there.
+    static func sources() -> [String: String] {
+        Dictionary((readEntries() ?? []).map { (mountPath($0), mountSource($0)) }, uniquingKeysWith: { _, last in last })
+    }
+
+    private static func mountSource(_ entry: statfs) -> String {
+        var entry = entry
+        return withUnsafePointer(to: &entry.f_mntfromname) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+        }
+    }
+
     private static func readMountTable() -> Set<String>? {
         readEntries().map { Set($0.map(mountPath)) }
     }

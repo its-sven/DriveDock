@@ -312,6 +312,8 @@ enum ConnectionStatus: Equatable {
     case unreachable
     case needsPassword
     case authFailed
+    /// Refused password, but these shares are still mounted because files on them are open.
+    case authFailedInUse(String)
     case error(String)
 
     var label: String {
@@ -325,7 +327,16 @@ enum ConnectionStatus: Equatable {
         case .unreachable: tr("Server not reachable – still trying")
         case .needsPassword: tr("No password saved")
         case .authFailed: tr("Login failed – please check the credentials")
+        case .authFailedInUse(let shares):
+            tr("Login failed. Still connected because files are open: %@ – close them, DriveDock then disconnects", shares)
         case .error(let message): message
+        }
+    }
+
+    var isLoginFailure: Bool {
+        switch self {
+        case .authFailed, .authFailedInUse: true
+        default: false
         }
     }
 
@@ -335,13 +346,13 @@ enum ConnectionStatus: Equatable {
         case .connecting, .disconnecting: .yellow
         case .unreachable, .partial: .orange
         case .disconnected, .paused: .gray
-        case .needsPassword, .authFailed, .error: .red
+        case .needsPassword, .authFailed, .authFailedInUse, .error: .red
         }
     }
 
     var isProblem: Bool {
         switch self {
-        case .needsPassword, .authFailed, .error: true
+        case .needsPassword, .authFailed, .authFailedInUse, .error: true
         default: false
         }
     }

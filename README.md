@@ -116,7 +116,7 @@ make install   # builds, copies to ~/Applications and launches
 2. Click **+** and enter the server (`fileserver.example.com` or an IP) and the login. An address like `smb://user@server/Share` (as in Finder's *Connect to Server*) or `\\server\Share` can be pasted into the server field as well; DriveDock splits it up. For SMB, load the shares with ↻ and pick the ones you want — or switch on **Connect All Shares**.
 3. Save with **⌘S**. The shares are mounted and the profile shows up in the Finder sidebar.
 
-For a second account on the same server, use **Duplicate** and change the user. Each profile can get its own color. This works for SMB; macOS mounts a WebDAV address only once, so a second account needs a different WebDAV folder.
+For a second account on the same server, use **Duplicate** and change the user. Each profile can get its own color. This works for SMB; macOS mounts a WebDAV address only once, so a second account needs a different WebDAV folder. macOS itself may also reject a user name with umlauts or a password with emoji (seen against Samba, also with its own command line tools).
 
 The menu bar popover shows every profile with its status. The switch keeps a profile connected or disconnects it on purpose. A disconnected profile stays disconnected – also when you edit it – until you switch it on again or DriveDock restarts (e.g. at the next login). Click a share chip to open it in Finder.
 

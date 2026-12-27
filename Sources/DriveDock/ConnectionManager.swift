@@ -55,6 +55,10 @@ final class ConnectionManager: ObservableObject {
     private static let hiddenForeignKey = "oldMountFolderHasHiddenFiles"
     /// Wrong credentials: no automatic retries, so Windows/AD accounts don't get locked out.
     private var authBlocked: Set<UUID> = []
+    /// Of those, the ones whose password the server refused: their shares get disconnected.
+    private var rejected: Set<UUID> = []
+    /// Selected shares that disappeared from the server, per profile.
+    private var vanished: [UUID: Set<String>] = [:]
     private var inFlight: Set<UUID> = []
     /// A connect was requested while another one was running; run it when that one ends.
     private var pendingConnect: Set<UUID> = []
@@ -415,9 +419,14 @@ final class ConnectionManager: ObservableObject {
                 }
                 continue
             }
+            if rejected.contains(c.id) {
+                releaseShares(of: c)
+                continue
+            }
             pruneMounts(of: c, mounted: mounted)
             let wanted = targets(of: c)
-            let mountedCount = wanted.filter { MountTable.isMounted(mountPoint(for: c, share: $0), in: mounted) }.count
+            let own = Set(mountsInside(c, mounted: mounted).map(\.path))
+            let mountedCount = wanted.filter { MountTable.isMounted(mountPoint(for: c, share: $0), in: own) }.count
 
             if !wanted.isEmpty, mountedCount == wanted.count {
                 // A rejected login stays rejected until the user connects again or changes the
@@ -429,9 +438,9 @@ final class ConnectionManager: ObservableObject {
                     continue
                 }
                 setStatus(.connected, for: c.id)
-                // "All shares": look for new or removed shares now and then, without showing
-                // "Connecting" for it.
-                if c.autoConnect, needsDiscovery(c), mayRetry(c.id) { connect(c, manual: false) }
+                // Look at the server's share list now and then, without showing "Connecting":
+                // new or removed shares, and whether the password is still accepted.
+                if needsDiscovery(c), mayRetry(c.id) { connect(c, manual: false) }
                 continue
             }
             if authBlocked.contains(c.id) { continue }
@@ -536,24 +545,54 @@ final class ConnectionManager: ObservableObject {
     }
 
     private func needsDiscovery(_ c: Connection) -> Bool {
-        guard c.mountsAll else { return false }
+        guard c.kind == .smb else { return false }
         guard let last = discoveredAt[c.id] else { return true }
         return Date().timeIntervalSince(last) > Self.rediscoveryInterval
     }
 
     /// For the UI: answers from the cached mount table.
     func isMounted(_ c: Connection, share: String) -> Bool {
-        MountTable.isMounted(mountPoint(for: c, share: share), in: mountedPaths)
+        let point = mountPoint(for: c, share: share)
+        return MountTable.isMounted(point, in: Set(mountsInside(c, mounted: mountedPaths).map(\.path)))
     }
 
     func isDenied(_ c: Connection, share: String) -> Bool {
         denied[c.id]?.contains(share) ?? false
     }
 
-    /// All mount points below the profile folder, whatever share they belong to.
+    /// The profile's own mounts below its folder. A share of another server or account that
+    /// someone mounted there is not one of them – it is never counted or unmounted.
     private func mountsInside(_ c: Connection, mounted: Set<String>) -> [URL] {
         let prefix = profileFolder(for: c).path + "/"
-        return mounted.filter { $0.hasPrefix(prefix) }.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let inside = mounted.filter { $0.hasPrefix(prefix) }
+        guard !inside.isEmpty else { return [] }
+        let sources = MountTable.sources()
+        return inside
+            .filter { path in
+                sources[path].map { MountSource.belongs($0, to: c, folder: (path as NSString).lastPathComponent) } ?? true
+            }
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+
+    /// After the server refused the password: disconnect the profile's shares, so macOS doesn't
+    /// log in again with the old password for each of them when it reconnects. Never by force –
+    /// shares with open files stay, and go on the next pass after the files are closed.
+    private func releaseShares(of c: Connection) {
+        let mounted = mountsInside(c, mounted: MountTable.mountPoints())
+        let busy = MountTable.busy(Set(mounted.map(\.path)))
+        let settle = { [weak self] in
+            guard let self, rejected.contains(c.id), !paused.contains(c.id) else { return }
+            let left = mountsInside(c, mounted: MountTable.mountPoints()).map(\.lastPathComponent).sorted()
+            setStatus(left.isEmpty ? .authFailed : .authFailedInUse(left.joined(separator: ", ")), for: c.id)
+        }
+        let free = mounted.filter { !busy.contains($0.path) }
+        if free.isEmpty { settle() } else { unmount(free) { _ in settle() } }
+    }
+
+    private func rejectLogin(of c: Connection) {
+        authBlocked.insert(c.id)
+        rejected.insert(c.id)
+        releaseShares(of: c)
     }
 
     /// Unmounts shares that were deselected, excluded or removed on the server.
@@ -657,6 +696,7 @@ final class ConnectionManager: ObservableObject {
         if manual {
             paused.remove(c.id)
             authBlocked.remove(c.id)
+            rejected.remove(c.id)
             noteSuccess(c.id)
         }
         guard !inFlight.contains(c.id) else {
@@ -723,6 +763,17 @@ final class ConnectionManager: ObservableObject {
                     let login = password
                     let shares = try await Blocking.run { try ShareBrowser.list(c, host: host, password: login) }
                     guard isCurrent(c.id, attempt: attempt) else { return finishConnect(c, attempt: attempt, mounted: []) }
+                    if !c.mountsAll {
+                        let known = Set((discovered[c.id] ?? []).map(\.name)).union(vanished[c.id] ?? [])
+                        let gone = MountSource.vanished(c.shares, before: known, now: shares.map(\.name))
+                        vanished[c.id] = Set(gone.map { String(Connection.normalizedShare($0).split(separator: "/").first ?? "") })
+                        let paths = Set(gone.map { mountPoint(for: c, share: $0).path })
+                        let stale = mountsInside(c, mounted: MountTable.mountPoints()).filter { paths.contains($0.path) }
+                        if !stale.isEmpty {
+                            await withCheckedContinuation { done in unmount(stale) { _ in done.resume() } }
+                            guard isCurrent(c.id, attempt: attempt) else { return finishConnect(c, attempt: attempt, mounted: []) }
+                        }
+                    }
                     if discovered[c.id] != shares { discovered[c.id] = shares }
                     discoveredAt[c.id] = Date()
                     if denied[c.id]?.isEmpty == false { denied[c.id] = [] }
@@ -731,8 +782,7 @@ final class ConnectionManager: ObservableObject {
                     guard isCurrent(c.id, attempt: attempt) else { return finishConnect(c, attempt: attempt, mounted: []) }
                     if c.needsPassword {
                         // A stored password was rejected: stop, so the account doesn't get locked.
-                        authBlocked.insert(c.id)
-                        setStatus(.authFailed, for: c.id)
+                        rejectLogin(of: c)
                     } else {
                         // Domain login: usually an expired Kerberos ticket (e.g. after sleeping
                         // until VPN or SSO renews it). No lockout risk – keep retrying, slower.
@@ -765,17 +815,25 @@ final class ConnectionManager: ObservableObject {
                 return finishConnect(c, attempt: attempt, mounted: [])
             }
             let alreadyMounted = MountTable.mountPoints()
-            let todo = wanted
+            let own = Set(mountsInside(c, mounted: alreadyMounted).map(\.path))
+            var todo = wanted
                 .map { ($0, mountPoint(for: c, share: $0)) }
-                .filter { !MountTable.isMounted($0.1, in: alreadyMounted) }
+                .filter { !MountTable.isMounted($0.1, in: own) }
+            // Never mount on top of someone else's network drive: it would be hidden.
+            let occupied = todo.filter { MountTable.isMounted($0.1, in: alreadyMounted) }.map(\.0)
+            todo.removeAll { occupied.contains($0.0) }
 
             // Show shares as they come in, not only once all of them are done.
-            let results = await Self.mount(todo, of: c, host: host, password: password,
+            var results = await Self.mount(todo, of: c, host: host, password: password,
                                            parallel: c.kind == .smb ? Self.parallelMounts : 1) {
                 await self.scheduleMountTableRefresh()
             }
+            let blocked = occupied.map {
+                (share: $0, error: MountError(code: EIO, detail: tr("Another network drive is mounted on this folder")) as Error?)
+            }
             let mountedByThisAttempt = results.filter { $0.error == nil }.map { mountPoint(for: c, share: $0.share) }
             guard isCurrent(c.id, attempt: attempt) else { return finishConnect(c, attempt: attempt, mounted: mountedByThisAttempt) }
+            results += blocked
 
             for result in results {
                 if let error = result.error as? MountError {
@@ -793,7 +851,7 @@ final class ConnectionManager: ObservableObject {
             func isListed(_ share: String) -> Bool {
                 listed.contains(String(share.split(separator: "/").first ?? "").lowercased())
             }
-            let nowMounted = MountTable.mountPoints()
+            let nowMounted = Set(mountsInside(c, mounted: MountTable.mountPoints()).map(\.path))
             let mountedNow = wanted.filter { MountTable.isMounted(mountPoint(for: c, share: $0), in: nowMounted) }
             func failed(with code: Int32) -> [String] {
                 results.filter { ($0.error as? MountError)?.code == code && isListed($0.share) }.map(\.share)
@@ -809,8 +867,7 @@ final class ConnectionManager: ObservableObject {
                 if loginVerified || !mountedNow.isEmpty {
                     addDenied(authFailures, for: c.id)
                 } else if c.needsPassword {
-                    authBlocked.insert(c.id)
-                    setStatus(.authFailed, for: c.id)
+                    rejectLogin(of: c)
                     return finishConnect(c, attempt: attempt, mounted: [])
                 } else {
                     setStatus(.error(tr("The domain login (Kerberos) was refused – DriveDock keeps trying")), for: c.id)
@@ -1023,6 +1080,7 @@ final class ConnectionManager: ObservableObject {
         // attempt with the same password – and a disconnected profile disconnected.
         if old.map({ c.loginDiffers(from: $0) }) ?? true || !(password ?? "").isEmpty {
             authBlocked.remove(c.id)
+            rejected.remove(c.id)
         }
         if !paused.contains(c.id), !authBlocked.contains(c.id), status(of: c) != .connected {
             setStatus(nil, for: c.id)
@@ -1112,6 +1170,8 @@ final class ConnectionManager: ObservableObject {
             serverDown.remove(c.id)
             paused.remove(c.id)
             authBlocked.remove(c.id)
+            rejected.remove(c.id)
+            vanished[c.id] = nil
             pendingConnect.remove(c.id)
             generation[c.id] = nil
             store.save(connections)
