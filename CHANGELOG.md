@@ -36,6 +36,8 @@ versions follow [Semantic Versioning](https://semver.org/).
   disconnected (before, all other shares were disconnected first, on every launch). Files of the
   user hidden below a mounted share cost at most one disconnect. A link to the real folder
   through another path (`/System/Volumes/Data/…`) counts as correct.
+- The search field stays at the top of the search window; without hits it sat in the middle and
+  jumped up with the first results.
 - Return in the search window only opens a hit of the current results, not one left from the
   query before the last keystroke.
 - "No Server Selected" was not translated into German (the localization check now also finds

@@ -277,7 +277,10 @@ struct SearchView: View {
                     .padding(.bottom, 8)
             }
             Divider()
+            // The placeholders don't fill the window by themselves: the search field would float in
+            // the middle and jump to the top with the first hits.
             results
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
             statusBar
                 .padding(.horizontal, 12)
