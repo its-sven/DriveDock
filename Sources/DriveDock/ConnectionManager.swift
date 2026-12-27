@@ -1016,7 +1016,8 @@ final class ConnectionManager: ObservableObject {
             guard let self else { return }
             // The user may have reconnected meanwhile – then that attempt owns the status.
             if paused.contains(c.id) {
-                if let error = errors.first {
+                // A late timeout doesn't count if the shares are gone meanwhile.
+                if let error = errors.first, !mountsInside(c, mounted: MountTable.mountPoints()).isEmpty {
                     setStatus(.error(tr("Disconnecting failed: %@", error.localizedDescription)), for: c.id)
                 } else {
                     setStatus(.paused, for: c.id)

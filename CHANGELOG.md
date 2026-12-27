@@ -54,6 +54,8 @@ versions follow [Semantic Versioning](https://semver.org/).
   split into protocol, server, port, user and share.
 - On the first launch (no servers yet) the server window opens.
 - Removing a server whose share stays busy logs that once, not on every pass.
+- Disconnecting from a server that stopped answering no longer keeps showing an error after
+  the shares are gone.
 
 ## [0.7.0] – 2026-12-06
 
