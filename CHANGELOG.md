@@ -31,6 +31,8 @@ versions follow [Semantic Versioning](https://semver.org/).
   folder.
 - Shares with a name too long for the column of the server's list are no longer missing when a word
   in the name starts like a share type (e.g. "Diskstation") or a space falls on the column boundary.
+- Building from source with only the Command Line Tools works again; the search window needed
+  Xcode to compile.
 
 ### Added
 - **Try Again** in the server settings while a server has a problem – after a rejected login or

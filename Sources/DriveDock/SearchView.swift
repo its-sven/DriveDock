@@ -22,6 +22,9 @@ final class SearchModel: ObservableObject {
     var hitsAreCurrent: Bool { hitsGeneration == generation }
     private var hitsGeneration = -1
     @Published private(set) var phase: Phase = .idle
+    /// Table state of the window, kept here because plain @State needs Xcode to compile.
+    @Published var selection = Set<NetworkSearch.Hit.ID>()
+    @Published var sortOrder = [KeyPathComparator(\NetworkSearch.Hit.name, comparator: .localizedStandard)]
     /// Shares whose server offers no search (see NetworkSearch.ServerSearch).
     @Published private(set) var withoutServerSearch: [SearchScope] = []
 
@@ -258,8 +261,6 @@ final class SearchModel: ObservableObject {
 
 struct SearchView: View {
     @StateObject private var model: SearchModel
-    @State private var selection = Set<NetworkSearch.Hit.ID>()
-    @State private var sortOrder = [KeyPathComparator(\NetworkSearch.Hit.name, comparator: .localizedStandard)]
     @FocusState private var fieldFocused: Bool
 
     init(manager: ConnectionManager) {
@@ -348,7 +349,7 @@ struct SearchView: View {
     }
 
     private var sortedHits: [NetworkSearch.Hit] {
-        model.hits.sorted(using: sortOrder)
+        model.hits.sorted(using: model.sortOrder)
     }
 
     private func selected(_ ids: Set<NetworkSearch.Hit.ID>) -> [NetworkSearch.Hit] {
@@ -372,7 +373,7 @@ struct SearchView: View {
                                        description: Text("Type at least two letters. Several words must all appear in the name."))
             }
         } else {
-            Table(sortedHits, selection: $selection, sortOrder: $sortOrder) {
+            Table(sortedHits, selection: $model.selection, sortOrder: $model.sortOrder) {
                 TableColumn("Name", value: \.name, comparator: .localizedStandard) { hit in
                     HStack(spacing: 6) {
                         Image(nsImage: Self.icon(for: hit))
@@ -435,7 +436,7 @@ struct SearchView: View {
                 Text(model.scopes.count == 1 ? tr("1 share connected") : tr("%lld shares connected", model.scopes.count))
             }
             Spacer()
-            if !selection.isEmpty {
+            if !model.selection.isEmpty {
                 Text("↩ Open · ⌘↩ Show in Finder")
             }
         }
@@ -444,7 +445,7 @@ struct SearchView: View {
         .background {
             // ⌘↩ reveals the selection, like in Finder's search.
             Button {
-                model.reveal(selected(selection))
+                model.reveal(selected(model.selection))
             } label: {
                 EmptyView()
             }
