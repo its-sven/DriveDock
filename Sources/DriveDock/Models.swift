@@ -236,6 +236,18 @@ struct Connection: Codable, Identifiable, Hashable {
         s.trimmingCharacters(in: CharacterSet(charactersIn: "/\\ "))
     }
 
+    /// "CORP\\user" typed into the user field: the server would look for an account with that
+    /// whole name, so the domain moves to its own field. A domain that was entered there wins.
+    func splittingDomain() -> Connection {
+        guard kind == .smb, domain.isEmpty, let split = username.firstIndex(of: "\\") else { return self }
+        let user = String(username[username.index(after: split)...])
+        guard split != username.startIndex, !user.isEmpty else { return self }
+        var c = self
+        c.domain = String(username[..<split])
+        c.username = user
+        return c
+    }
+
     /// Whether anything the login depends on differs: server, account, how to connect. (The
     /// password is stored separately.)
     func loginDiffers(from other: Connection) -> Bool {

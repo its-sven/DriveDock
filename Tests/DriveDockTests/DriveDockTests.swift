@@ -525,6 +525,22 @@ struct MountLocationTests {
 
 @Suite("Pasted server addresses")
 struct PastedAddressTests {
+    @Test func domainTypedIntoTheUserField() {
+        func split(_ user: String, domain: String = "", kind: ServiceKind = .smb) -> [String] {
+            var c = Connection(name: "x", host: "files.example.com", shares: [], username: user)
+            c.domain = domain
+            c.kind = kind
+            let r = c.splittingDomain()
+            return [r.domain, r.username]
+        }
+        #expect(split(#"CORP\anna"#) == ["CORP", "anna"])
+        #expect(split("anna@corp.example.com") == ["", "anna@corp.example.com"])
+        #expect(split(#"CORP\anna"#, domain: "OTHER") == ["OTHER", #"CORP\anna"#])
+        #expect(split(#"CORP\anna"#, kind: .webdav) == ["", #"CORP\anna"#])
+        #expect(split(#"\anna"#) == ["", #"\anna"#])
+        #expect(split(#"CORP\"#) == ["", #"CORP\"#])
+    }
+
     @Test func finderAddressWithUserPortAndShare() {
         let a = Connection.parseAddress("smb://CORP;anna@files.example.com:4450/Projects/2024")
         #expect(a == Connection.PastedAddress(kind: .smb, host: "files.example.com", port: 4450,

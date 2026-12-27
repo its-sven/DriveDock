@@ -257,7 +257,7 @@ struct ServerEditor: View {
             .split(whereSeparator: { $0 == "," || $0 == " " })
             .map(String.init)
         c.port = Int(s.portText.trimmingCharacters(in: .whitespaces))
-        return c
+        return c.splittingDomain()
     }
 
     private var isValid: Bool {
