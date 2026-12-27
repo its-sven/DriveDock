@@ -29,7 +29,7 @@ DriveDock fixes that. You set up a server once, and its shares stay in Finder, u
 - **Several users per server.** Each server profile (server + login) gets its own SMB session, so `\\fileserver\Data` can be mounted as *you* and as *admin* at the same time.
 - **Clean Finder integration.** Every profile is a folder in `~/Network Drives` (`~/Netzlaufwerke` on German systems) with its own entry in the Finder sidebar, named the way you named it; its shares appear inside. The shares themselves are mounted outside your home folder (see [How it works](#how-it-works)), so macOS never counts the server's files as your documents.
 - **All shares, like Windows.** Optionally mount everything a server offers to that user. New shares show up by themselves, and you can opt out of single ones. Or pick shares by hand from a searchable list loaded from the server.
-- **Knows the difference between "wrong password" and "no access".** Shares the user isn't allowed to open are marked *no access* and not retried in a loop. A wrong password stops automatic retries right away, so Active Directory accounts don't get locked.
+- **Knows the difference between "wrong password" and "no access".** Shares the user isn't allowed to open are marked *no access* and not retried in a loop. A wrong password stops DriveDock's automatic retries right away, to protect Active Directory accounts from being locked.
 - **Works on domain-joined Macs.** If the Mac is logged in to Active Directory, macOS likes to use *that* Kerberos ticket instead of the credentials you entered. DriveDock makes sure the account you configured is the one that logs in, or deliberately uses the Mac's domain login if you prefer.
 - **LAN and VPN.** Give a server several addresses; the first one that answers is used.
 - **Search that works.** Finds files in the connected shares through the server's index and opens them – where Finder's own search shows hits from Windows servers it can't open. Needs a search service on the server (on Windows: the *Windows Search Service* feature with the shared folders in its index).
@@ -178,7 +178,7 @@ The shares are mounted in `/Users/Shared/DriveDock/<user>/Network Drives` (a fol
 
 **"No access" on a share.** The login works, but the server doesn't allow this account to open that share. Ask your admin or deselect the share.
 
-**"Login failed".** Wrong user, domain or password. DriveDock stops retrying until you change the credentials or click **Try Again**, so your account doesn't get locked – also when the password was changed on the server while the shares are still connected.
+**"Login failed".** Wrong user, domain or password. DriveDock stops retrying until you change the credentials or click **Try Again**, so it doesn't keep using up login attempts. One case is out of its hands: if the password was changed on the server and the connection then drops (server restart, sleep), macOS itself logs in again with the old password, once per connected share, before DriveDock can step in. With many shares and a low lockout limit that alone can lock the account. Disconnect the server before you change the password.
 
 **"DriveDock may not access the local network".** You declined macOS's question whether DriveDock may find devices on your local network. Allow it in **System Settings → Privacy & Security → Local Network**.
 
