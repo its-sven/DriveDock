@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.1] – 2026-12-27
+
 ### Fixed
 - When the server rejects a password, DriveDock disconnects that server's shares, so macOS
   doesn't retry the old password for each of them (account lockout). Shares with open files stay
@@ -219,7 +221,8 @@ First public release.
 - Activity log at `~/Library/Logs/DriveDock.log`.
 - Universal build (Apple Silicon and Intel), DMG and ZIP releases, Homebrew cask.
 
-[Unreleased]: https://github.com/its-sven/DriveDock/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/its-sven/DriveDock/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/its-sven/DriveDock/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/its-sven/DriveDock/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/its-sven/DriveDock/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/its-sven/DriveDock/compare/v0.5.1...v0.5.2
