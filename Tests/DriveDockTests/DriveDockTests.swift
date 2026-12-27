@@ -329,6 +329,58 @@ struct ConnectionHandlingTests {
     }
 }
 
+// MARK: - Retries
+
+@Suite("Retry schedule")
+struct RetryScheduleTests {
+    let id = UUID()
+    let start = Date(timeIntervalSinceReferenceDate: 0)
+
+    /// Failed logins and mounts keep the long backoff: it protects accounts from lockout.
+    @Test func failuresWaitLongerEachTime() {
+        var retries = RetrySchedule()
+        let delays = (0..<6).map { _ in retries.failed(id, firstDelay: 20, now: start) }
+        #expect(delays == [20, 40, 80, 160, 300, 300])
+        #expect(!retries.mayRetry(id, now: start + 299))
+        #expect(retries.mayRetry(id, now: start + 300))
+    }
+
+    /// A server that stays away for long must not end up being checked only every 5 minutes.
+    @Test func anUnreachableServerIsCheckedAtEveryTimerPass() {
+        var retries = RetrySchedule()
+        var now = start
+        for _ in 0..<30 {
+            retries.unreachable(id, now: now)
+            #expect(!retries.mayRetry(id, now: now + 1))
+            now += 15   // the shortest time to the next pass
+            #expect(retries.mayRetry(id, now: now))
+        }
+        // The first failure after the outage starts at the beginning.
+        #expect(retries.failed(id, firstDelay: 20, now: now) == 20)
+    }
+
+    @Test func anOutageKeepsTheBackoffOfEarlierFailures() {
+        var retries = RetrySchedule()
+        _ = retries.failed(id, firstDelay: 20, now: start)
+        _ = retries.failed(id, firstDelay: 20, now: start)
+        retries.unreachable(id, now: start)
+        #expect(retries.mayRetry(id, now: start + 15))
+        #expect(retries.failed(id, firstDelay: 20, now: start) == 80)
+        #expect(!retries.mayRetry(id, now: start + 79))
+    }
+
+    @Test func successAndResetStartOver() {
+        var retries = RetrySchedule()
+        _ = retries.failed(id, firstDelay: 20, now: start)
+        retries.succeeded(id)
+        #expect(retries.mayRetry(id, now: start))
+        #expect(retries.failed(id, firstDelay: 20, now: start) == 20)
+        retries.reset()
+        #expect(retries.mayRetry(id, now: start))
+        #expect(retries.failed(id, firstDelay: 20, now: start) == 20)
+    }
+}
+
 // MARK: - Network search
 
 @Suite("Network search")

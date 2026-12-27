@@ -66,11 +66,10 @@ final class ConnectionManager: ObservableObject {
     /// generation after one of its waits is outdated and takes back what it mounted.
     private var generation: [UUID: Int] = [:]
     private var unmounting: Set<String> = []
-    /// Automatic retries of a failing profile wait longer each time (20 s … 5 min), so a server
-    /// that is gone doesn't cost a login and a log line every 20 seconds. Reset by a manual
+    /// Automatic retries after a failed login or mount wait longer each time (20 s … 5 min);
+    /// a server that doesn't answer is checked again at every timer pass. Reset by a manual
     /// connect, waking up and network changes.
-    private var retryAfter: [UUID: Date] = [:]
-    private var failureCount: [UUID: Int] = [:]
+    private var retries = RetrySchedule()
     /// The last check didn't reach the server, though the mount table may still list its shares
     /// (macOS keeps them while it waits for the server). They don't work meanwhile, so the
     /// profile stays "unreachable" until a check gets through – instead of flipping back to
@@ -369,18 +368,14 @@ final class ConnectionManager: ObservableObject {
     }
 
     private func resetBackoff() {
-        retryAfter.removeAll()
-        failureCount.removeAll()
+        retries.reset()
     }
 
     /// A delay shorter than the timer interval (transient errors) also schedules that retry.
     /// Not through reconcile(after:): a reconcile already pending for an earlier moment would
     /// absorb it and run before the retry is due.
     private func noteFailure(_ id: UUID, firstDelay: TimeInterval = retryInterval) {
-        let count = (failureCount[id] ?? 0) + 1
-        failureCount[id] = count
-        let delay = min(firstDelay * pow(2, Double(count - 1)), 300)
-        retryAfter[id] = Date().addingTimeInterval(delay)
+        let delay = retries.failed(id, firstDelay: firstDelay)
         if delay < Self.retryInterval {
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(delay + 0.1))
@@ -390,13 +385,11 @@ final class ConnectionManager: ObservableObject {
     }
 
     private func noteSuccess(_ id: UUID) {
-        failureCount[id] = nil
-        retryAfter[id] = nil
+        retries.succeeded(id)
     }
 
     private func mayRetry(_ id: UUID) -> Bool {
-        guard let after = retryAfter[id] else { return true }
-        return Date() >= after
+        retries.mayRetry(id)
     }
 
     /// Compares the desired state with the mount table and connects what is missing.
@@ -746,7 +739,7 @@ final class ConnectionManager: ObservableObject {
                 if isCurrent(c.id, attempt: attempt) {
                     serverDown.insert(c.id)
                     setStatus(reach == .localNetworkDenied ? .error(Self.localNetworkHint) : .unreachable, for: c.id)
-                    noteFailure(c.id)
+                    retries.unreachable(c.id)
                 }
                 return finishConnect(c, attempt: attempt, mounted: [])
             }

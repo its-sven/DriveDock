@@ -5,6 +5,14 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.2] – 2026-12-27
+
+### Fixed
+- A server that comes back after a longer outage (NAS or VPN server restarted) is reconnected
+  within about half a minute instead of up to 5 minutes. DriveDock now keeps checking an
+  unreachable server every 20 seconds; this check doesn't log in. After a failed login or mount
+  it still waits longer each time.
+
 ## [0.7.1] – 2026-12-27
 
 ### Fixed
@@ -228,7 +236,8 @@ First public release.
 - Activity log at `~/Library/Logs/DriveDock.log`.
 - Universal build (Apple Silicon and Intel), DMG and ZIP releases, Homebrew cask.
 
-[Unreleased]: https://github.com/its-sven/DriveDock/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/its-sven/DriveDock/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/its-sven/DriveDock/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/its-sven/DriveDock/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/its-sven/DriveDock/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/its-sven/DriveDock/compare/v0.5.2...v0.6.0

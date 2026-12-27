@@ -136,7 +136,7 @@ You can force either one per server if a server behaves differently.
 
 ## How it works
 
-DriveDock is a SwiftUI menu bar app on a plain AppKit lifecycle: the menu and the server window exist only while they are open, so nothing renders in the background. Every 20 seconds and on every wake, network and unmount event, it compares what should be mounted with the system's mount table and mounts what is missing. Servers that keep failing are retried with a growing pause (up to 5 minutes), and a burst of events leads to a single check.
+DriveDock is a SwiftUI menu bar app on a plain AppKit lifecycle: the menu and the server window exist only while they are open, so nothing renders in the background. Every 20 seconds and on every wake, network and unmount event, it compares what should be mounted with the system's mount table and mounts what is missing. A server that doesn't answer is checked again every 20 seconds without logging in, failed logins and mounts are retried with a growing pause (up to 5 minutes), and a burst of events leads to a single check.
 
 SMB shares are mounted with `mount_smbfs`, and share lists come from `smbutil view`. That was a deliberate choice over the NetFS API that Finder's *Connect to Server* uses. In testing, NetFS hands every mount to `NetAuthSysAgent`, which:
 
