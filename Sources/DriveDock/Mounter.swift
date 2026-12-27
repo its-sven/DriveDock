@@ -220,16 +220,30 @@ enum Mounter {
             }
         }
         let once = Once()
-        FileManager.default.unmountVolume(at: mountPoint, options: [.withoutUI]) { error in
-            guard once.claim() else { return }
-            if error == nil { removeIfEmpty(mountPoint) }
-            completion(error)
-        }
         DispatchQueue.global().asyncAfter(deadline: .now() + unmountTimeout) {
             guard once.claim() else { return }
             completion(MountError(code: ETIMEDOUT))
         }
+        // Off the caller's thread: the call looks at the volume before it returns, and on a
+        // server that stopped answering that takes minutes – on the main thread it would
+        // freeze the whole app, and the timeout above could not fire.
+        // At most one call per mount point: retries while one hangs would pile up blocked threads.
+        let path = mountPoint.path
+        var alreadyRunning = false
+        unmountsRunning.modify { alreadyRunning = !$0.insert(path).inserted }
+        if alreadyRunning { return }    // the timeout above reports it
+        unmountQueue.async {
+            FileManager.default.unmountVolume(at: mountPoint, options: [.withoutUI]) { error in
+                unmountsRunning.modify { $0.remove(path) }
+                if error == nil { removeIfEmpty(mountPoint) }
+                guard once.claim() else { return }
+                completion(error)
+            }
+        }
     }
+
+    private static let unmountQueue = DispatchQueue(label: "DriveDock.unmount", qos: .userInitiated, attributes: .concurrent)
+    private static let unmountsRunning = LockedValue<Set<String>>([])
 
     /// Removes `dir` only if it is an empty folder. rmdir() never deletes contents and
     /// refuses a mount point (EBUSY), so a share that gets mounted at the same moment is

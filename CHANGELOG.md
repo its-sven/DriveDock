@@ -6,6 +6,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- Disconnecting a share whose server stopped answering no longer freezes the whole app (menu
+  bar and windows) for minutes; after 20 seconds it reports that the server isn't responding.
 - **No more repeated logins with a rejected password** while the shares of a *Connect All
   Shares* server are still connected: after a password change on the server, the regular look
   for new shares logged in with the old password every 20 seconds – the account lockout
