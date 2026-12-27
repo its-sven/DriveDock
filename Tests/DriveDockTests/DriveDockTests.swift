@@ -353,6 +353,20 @@ struct NetworkSearchTests {
         #expect(NetworkSearch.visiblePath("/Volumes/Marketing/x.png") == "/Volumes/Marketing/x.png")
     }
 
+    @Test func hitsWithServerPathsGetTheirLocalPath() {
+        let scopes = ["/Users/a/Drives/Server/Data", "/Users/a/Drives/Server/Projects"]
+        let local = "/Users/a/Drives/Server/Data/Reports/a.txt"
+        // Samba: starts with the share name, the result item knows the local path.
+        #expect(NetworkSearch.localPath("/Data/Reports/a.txt", in: scopes) { "/System/Volumes/Data" + local } == local)
+        // Already local: the item isn't asked.
+        var asked = false
+        #expect(NetworkSearch.localPath("/System/Volumes/Data" + local, in: scopes) { asked = true; return nil } == local)
+        #expect(!asked)
+        // No usable answer: unchanged, and never a path outside the searched shares.
+        #expect(NetworkSearch.localPath("/Data/x", in: scopes) { nil } == "/Data/x")
+        #expect(NetworkSearch.localPath("/Data/x", in: scopes) { "/Users/a/Drives/Server/Data2/x" } == "/Data/x")
+    }
+
     @Test func serverSearchStatusFromMdutil() {
         #expect(NetworkSearch.parseServerSearch("/Users/a/M:\n\tServer search enabled.") == .available)
         #expect(NetworkSearch.parseServerSearch("/Users/a/M:\n\tIndexing and searching disabled.") == .unavailable)

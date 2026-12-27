@@ -39,6 +39,8 @@ versions follow [Semantic Versioning](https://semver.org/).
   through another path (`/System/Volumes/Data/…`) counts as correct.
 - `DOMAIN\user` typed into the user field works: the domain moves to its own field. Before, the
   server was asked for an account with that whole name and rejected it.
+- Search hits on Samba servers can be opened and shown in Finder. They were listed, but with the
+  server's path instead of the one on this Mac, so opening them did nothing.
 - The search field stays at the top of the search window; without hits it sat in the middle and
   jumped up with the first results.
 - Return in the search window only opens a hit of the current results, not one left from the

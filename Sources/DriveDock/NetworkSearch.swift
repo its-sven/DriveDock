@@ -73,6 +73,7 @@ enum NetworkSearch {
         guard MDQueryExecute(q, CFOptionFlags(kMDQuerySynchronous.rawValue)) else { return [] }
         defer { MDQueryStop(q) }
 
+        let scopePaths = scopes.map(\.path)
         var hits: [Hit] = []
         let count = MDQueryGetResultCount(q)
         hits.reserveCapacity(count)
@@ -81,8 +82,13 @@ enum NetworkSearch {
                 guard let raw = MDQueryGetAttributeValueOfResultAtIndex(q, attribute, i) else { return nil }
                 return Unmanaged<AnyObject>.fromOpaque(raw).takeUnretainedValue() as? T
             }
-            guard let rawPath: String = value(kMDItemPath) else { continue }
-            let url = URL(fileURLWithPath: visiblePath(rawPath))
+            guard let reported: String = value(kMDItemPath) else { continue }
+            let path = localPath(reported, in: scopePaths) {
+                guard let raw = MDQueryGetResultAtIndex(q, i) else { return nil }
+                let item = Unmanaged<MDItem>.fromOpaque(raw).takeUnretainedValue()
+                return MDItemCopyAttribute(item, kMDItemPath) as? String
+            }
+            let url = URL(fileURLWithPath: path)
             hits.append(Hit(
                 url: url,
                 name: value(kMDItemFSName) ?? url.lastPathComponent,
@@ -91,6 +97,19 @@ enum NetworkSearch {
                 contentType: value(kMDItemContentType)))
         }
         return hits
+    }
+
+    /// Where a hit is on this Mac. Samba servers report the path as they see it, starting with
+    /// the share name ("/Data/Reports/a.txt"); such a hit was listed but couldn't be opened.
+    /// The result item itself knows the local path (`itemPath`, only asked when needed).
+    static func localPath(_ reported: String, in scopes: [String], itemPath: () -> String?) -> String {
+        func inScope(_ path: String) -> Bool {
+            scopes.contains { path == visiblePath($0) || path.hasPrefix(visiblePath($0) + "/") }
+        }
+        let path = visiblePath(reported)
+        if inScope(path) { return path }
+        if let item = itemPath().map(visiblePath), inScope(item) { return item }
+        return path
     }
 
     /// Spotlight reports paths below the data volume ("/System/Volumes/Data/Users/…"). Same
